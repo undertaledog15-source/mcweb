@@ -9,7 +9,9 @@
 // controller.sw.js); net.js is epoxy-transport's. Renamed, along with the frame's prefix and
 // the tunnel's path, so web filters that match well-known proxy file names don't block it.
 // core.js is patched in four places so the $io and $rfs query parameters (the origin and page
-// a request came from) go through the codec too, instead of naming Roblox in plain text.
+// a request came from) go through the codec too, instead of naming Roblox in plain text; and in
+// one more (the client's meta.origin) so a blank frame takes its parent's origin, as in a browser,
+// instead of "null": Roblox's "Press and hold" check sets srcdoc from one, and that threw.
 (() => {
   // This page's folder: /games/roblox/ on the site, /play/ on the Roblox lobby (roblox-lobby/).
   const OWN = location.pathname.replace(/[^/]*$/, "");
@@ -47,6 +49,11 @@
 
   // ?placeId=<n> opens that experience; otherwise Roblox's home page, to pick one.
   const params = new URLSearchParams(location.search);
+  // Roblox's pages and APIs go through a home relay (tools/roblox-home-exit.mjs), so Roblox sees
+  // one home connection instead of Cloudflare's: its sign-in check challenges Cloudflare's
+  // addresses, and a session that moves between addresses gets signed out. The relay the lobby
+  // knows (/api/exit), or with ?exit=local the one on this computer.
+  const LOCAL = params.get("exit") === "local";
   const place = params.get("placeId");
   const START = place && /^\d{1,20}$/.test(place)
     ? `https://play.roblox.com/games/start?placeId=${place}`
@@ -135,14 +142,22 @@
     try { reg = await worker(); } catch { return fail("Couldn't start the page's worker. Reload and try again."); }
     if (!crossOriginIsolated) {
       // First visit: the worker wasn't serving this page yet. Once more, through it.
-      if (sessionStorage.getItem(RELOADED)) return fail("This page couldn't be isolated, so Roblox can't run. Reload and try again.");
+      // (cleared, so "Reload and try again" gets a fresh reload rather than this same error)
+      if (sessionStorage.getItem(RELOADED)) return sessionStorage.removeItem(RELOADED), fail("This page couldn't be isolated, so Roblox can't run. Reload and try again.");
       sessionStorage.setItem(RELOADED, "1");
       location.reload();
       return;
     }
     sessionStorage.removeItem(RELOADED);
+    let home = LOCAL ? "ws://127.0.0.1:4500/" : null;
+    if (!home && window.robloxLobby) {
+      home = (await fetch("/api/exit").then((r) => r.json()).catch(() => null))?.url || null;
+    }
+    // (a relay that doesn't answer, say its computer went off, is skipped: Cloudflare's tunnel it is)
+    if (home && !LOCAL && !(await answers(`${home}?pass=${encodeURIComponent(pass || "")}`))) home = null;
     try {
-      const transport = new EpoxyTransport.default({ wisp: `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}${TUNNEL}${pass ? `?pass=${encodeURIComponent(pass)}` : ""}` });
+      const tunnel = new EpoxyTransport.default({ wisp: `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}${TUNNEL}${pass ? `?pass=${encodeURIComponent(pass)}` : ""}` });
+      const transport = home ? signInSplit(new EpoxyTransport.default({ wisp: `${home}?pass=${encodeURIComponent(pass || "")}` }), tunnel) : tunnel;
       const controller = new $scramjetController.Controller({
         serviceworker: reg.active,
         transport,
@@ -168,6 +183,32 @@
       fail("Roblox didn't start. Reload and try again.");
     }
   }
+
+  // Through the home relay: only what carries the Roblox session or the bot checks goes home (its
+  // pages and APIs, and the bot checks); its file CDN (scripts, styles, images: most of the bytes)
+  // stays on the lobby's tunnel, so the home connection carries little.
+  const VIA_HOME = /(^|\.)(roblox\.com|arkoselabs\.com|funcaptcha\.com|px-cloud\.net|px-cdn\.net|px-client\.net|pxchk\.net|perimeterx\.net)$/;
+  function signInSplit(home, tunnel) {
+    const pick = (url) => (VIA_HOME.test(url.hostname) ? home : tunnel);
+    return {
+      get ready() { return home.ready && tunnel.ready; },
+      // (one after the other: both share one Wasm module, and loading it twice at once breaks it)
+      async init() { if (!home.ready) await home.init(); if (!tunnel.ready) await tunnel.init(); },
+      meta() {},
+      request: (remote, ...rest) => pick(remote).request(remote, ...rest),
+      connect: (url, ...rest) => pick(url).connect(url, ...rest),
+    };
+  }
+
+  // Whether a Wisp server answers there (its first message) within 5 seconds.
+  const answers = (url) => new Promise((resolve) => {
+    let ws;
+    const done = (ok) => { clearTimeout(timer); try { ws.close(); } catch {} resolve(ok); };
+    const timer = setTimeout(() => done(false), 5000);
+    try { ws = new WebSocket(url); } catch { return done(false); }
+    ws.onmessage = () => done(true);
+    ws.onerror = ws.onclose = () => done(false);
+  });
 
   // The signed-in Roblox user's id, from the page in the frame, or Roblox's API through it.
   async function robloxUserId(el) {
@@ -348,6 +389,12 @@
     setTimeout(() => location.replace("/#/library/roblox"), 600);
   });
   play.addEventListener("click", start);
+  // A new sw.js takes over open pages (skipWaiting, clients.claim) without knowing this one's
+  // frames, so their requests would miss it: reload, and carry on by itself if Roblox was running.
+  if (navigator.serviceWorker?.controller) navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (document.body.dataset.gameActive === "true") sessionStorage.setItem(RELOADED, "1");
+    location.reload();
+  }, { once: true });
   // Back from the first-visit reload: carry on by itself. On the lobby, arriving from the
   // site's PLAY (#play) too: its loading screen only starts pages under /games/.
   // (with no loading screen on the page, it always starts by itself: on the site that's the trip to the lobby)
