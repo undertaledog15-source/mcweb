@@ -5,7 +5,7 @@
 // before opening the tunnel (server/wisp.js). The pass reaches the lobby in its address's
 // #fragment, which browsers don't send, and from then on only goes to the lobby's tunnel.
 //
-// Site settings: ROBLOX_LOBBY (the lobby's address, e.g. https://brickhall.pages.dev) and
+// Site settings: ROBLOX_LOBBY (the lobby's address, e.g. https://lab.learnacad.dev) and
 // ROBLOX_PASS_KEY (a secret). Without both, the Roblox page stays on the site, as before.
 import { gameGate } from "./games.js";
 import { fail, json } from "./util.js";
@@ -32,7 +32,7 @@ export const robloxPassRoutes = {
   /** Where to play Roblox: { url: null } to stay on this site, or the lobby's address with a pass. */
   async roblox_pass(c) {
     // (the lobby's address is built in, so a project without the setting still sends the player there)
-    const lobby = c.env.ROBLOX_LOBBY || "https://brickhall.pages.dev", secret = c.env.ROBLOX_PASS_KEY;
+    const lobby = c.env.ROBLOX_LOBBY || "https://lab.learnacad.dev", secret = c.env.ROBLOX_PASS_KEY;
     if (!lobby || !secret) return json({ url: null });
     if (!(await gameGate(c.db, c.user, "/games/roblox/")).ok) return fail("Not allowed.", 403);
     const pass = await makePass(secret, c.user.id, c.now);

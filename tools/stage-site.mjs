@@ -274,7 +274,7 @@ export function siteFiles(root = ROOT) {
   ].join("");
   files.push({ to: "streaming/start-streaming.cmd.txt", text: [
     "@echo off", "setlocal", "where node >nul 2>&1", "if errorlevel 1 (echo Install Node.js, then open this file again. & pause & exit /b 1)",
-    `node -e "${bootstrap}" "%~f0"`, "if errorlevel 1 pause", "exit /b", "https://mcweb-8ek.pages.dev", JSON.stringify(payload), "",
+    `node -e "${bootstrap}" "%~f0"`, "if errorlevel 1 pause", "exit /b", "https://learnacad.dev", JSON.stringify(payload), "",
   ].join("\r\n") });
   return files;
 }

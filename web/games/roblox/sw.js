@@ -100,13 +100,25 @@ async function routeRetrying(event) {
 	}
 }
 
+// The browser stops an idle worker (about 30 seconds) and starts it again for the next request.
+// The new one has forgotten which pages Scramjet runs in until they answer its "revive"
+// (vendor/worker.js, 100 ms or more), and a frame address asked for meanwhile would go to the
+// server as it is: the wrong answer, or the real one but not rewritten and without the page's
+// cookies. So such a request waits here for its page to answer, and only then goes on.
+const REVIVE_WAIT = 5000;
+async function routeRevived(event) {
+	for (const end = Date.now() + REVIVE_WAIT; !$scramjetController.shouldRoute(event) && Date.now() < end;) await sleep(20);
+	// (no page answered: it's gone, so the server's fallback may as well have it)
+	return $scramjetController.shouldRoute(event) ? routeRetrying(event) : fetch(event.request);
+}
+
 self.addEventListener("fetch", (event) => {
-	if ($scramjetController.shouldRoute(event)) {
-		event.respondWith(routeRetrying(event));
-		return;
-	}
 	const request = event.request;
 	const url = new URL(request.url);
+	if ($scramjetController.shouldRoute(event) || url.pathname.startsWith(PREFIX)) {
+		event.respondWith(routeRevived(event));
+		return;
+	}
 	if (request.method !== "GET" || url.origin !== self.location.origin || !url.pathname.startsWith(OWN) || url.pathname === OWN + "sw.js") return;
 	event.respondWith(fetch(request).then(isolated));
 });

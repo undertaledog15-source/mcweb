@@ -1,6 +1,11 @@
 // Launcher social core: API calls, the live socket, presence, preferences,
 // notifications and shared state. Used by the launcher page and by in-game
 // overlays (see ui.js and the game adapters). No UI here.
+// The Launcher's old address sends visitors to its new one, same page. (only a page of its own,
+// not one framed inside another page)
+if (location.hostname === "mcweb-8ek.pages.dev" && window.top === window) {
+  location.replace(`https://learnacad.dev${location.pathname}${location.search}${location.hash}`);
+}
 (() => {
   const S = (globalThis.LauncherSocial ||= {});
   if (S.core) return;

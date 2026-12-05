@@ -25,4 +25,4 @@ bucket_name = "mcweb-games"
 
 # The Roblox page on its own address (roblox-lobby/, server/roblox-pass.js). Needs the ROBLOX_PASS_KEY secret on the project too.
 [vars]
-ROBLOX_LOBBY = "https://brickhall.pages.dev"
+ROBLOX_LOBBY = "https://lab.learnacad.dev"

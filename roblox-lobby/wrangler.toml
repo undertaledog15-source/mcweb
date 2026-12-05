@@ -4,11 +4,24 @@
 # Stage, from the repo root (after tools/stage-site.mjs):  node tools/stage-roblox-lobby.mjs
 # Deploy, from this folder:  npx wrangler pages deploy --project-name brickhall --branch main
 # Secret, once (the same value as the site's):  npx wrangler pages secret put ROBLOX_PASS_KEY --project-name brickhall
-# Then on the site: ROBLOX_LOBBY = https://brickhall.pages.dev, and the same ROBLOX_PASS_KEY.
+# Then on the site: ROBLOX_LOBBY = https://lab.learnacad.dev (this project's custom domain), and the same ROBLOX_PASS_KEY.
+#
+# Sign-in relay (tools/roblox-home-exit.mjs says why), on an always-on computer, no port forwarding:
+#   its own secret, once (a new random value):  npx wrangler pages secret put ROBLOX_RELAY_KEY --project-name brickhall
+#   on Windows: node tools/pack-roblox-relay.mjs, and dist/brickhall-relay.zip (start.bat asks for the key);
+#   elsewhere, with Node 20+ and cloudflared: ROBLOX_RELAY_KEY=<it> node tools/roblox-home-exit.mjs --tunnel
+# It reports its quick tunnel's address to /api/exit, kept in EXITS below.
 name = "brickhall"
 pages_build_output_dir = "../dist/roblox-lobby"
 compatibility_date = "2026-11-01"
 
 [vars]
+# This page's address: brickhall.pages.dev redirects here.
+HOME = "https://lab.learnacad.dev"
 # The Launcher, where this page's links back (Library, profile, ...) go.
-SITE = "https://mcweb-8ek.pages.dev"
+SITE = "https://learnacad.dev"
+
+# The sign-in relay's current address (/api/exit).
+[[kv_namespaces]]
+binding = "EXITS"
+id = "25a2891eb1024e18b60859560b3e19b4"

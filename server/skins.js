@@ -84,7 +84,7 @@ export async function skinPng(db, hash) {
 // the skin file itself still comes from textures.minecraft.net, which does answer.
 async function javaProfile(name) {
   const res = await fetch(`https://playerdb.co/api/player/minecraft/${encodeURIComponent(name)}`, {
-    headers: { accept: "application/json", "user-agent": "MC-Web (mcweb-8ek.pages.dev)" },
+    headers: { accept: "application/json", "user-agent": "MC-Web (learnacad.dev)" },
     signal: AbortSignal.timeout(8000),
   });
   const out = await res.json().catch(() => null);

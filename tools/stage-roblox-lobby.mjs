@@ -46,6 +46,7 @@ mkdirSync(join(out, "_worker.js"));
 cpSync(join(root, "roblox-lobby/worker.js"), join(out, "_worker.js/index.js"));
 cpSync(join(root, "server/wisp.js"), join(out, "_worker.js/wisp.js"));
 cpSync(join(root, "server/roblox-pass-key.js"), join(out, "_worker.js/roblox-pass-key.js"));
+cpSync(join(root, "server/roblox-fallback.js"), join(out, "_worker.js/roblox-fallback.js"));
 
 writeFileSync(join(out, "_headers"), "/_v/*\n  Cache-Control: public, max-age=31536000, immutable\n");
 console.log(`Staged the Roblox lobby in dist/roblox-lobby (${used.length} versioned files).`);

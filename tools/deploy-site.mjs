@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Deploys the launcher site to BOTH Cloudflare Pages projects:
-//   mcweb          -> https://mcweb-8ek.pages.dev       (main address)
+//   mcweb          -> https://learnacad.dev (main address; its custom domain) and https://mcweb-8ek.pages.dev
 //   backuplauncher -> https://backuplauncher.pages.dev  (backup for networks that block the main one)
 // Both use the same database (D1 mcweb-friends) and realtime worker (mcweb-rt) through wrangler.toml,
 // so accounts, friends, chat, servers and the Horizon server are shared; only the address differs.
@@ -28,4 +28,4 @@ for (const p of PROJECTS) {
   console.log(`\n== Deploying to ${p}`);
   run(`npx wrangler pages deploy dist/site --project-name ${p} --branch main --commit-dirty=true`);
 }
-console.log("\nDeployed to: https://mcweb-8ek.pages.dev, https://backuplauncher.pages.dev, https://gamelauncher.pages.dev, https://studyportal-ay5.pages.dev, https://mathworksheets-bz8.pages.dev, https://readinghub.pages.dev, https://classarchive.pages.dev");
+console.log("\nDeployed to: https://learnacad.dev, https://mcweb-8ek.pages.dev, https://backuplauncher.pages.dev, https://gamelauncher.pages.dev, https://studyportal-ay5.pages.dev, https://mathworksheets-bz8.pages.dev, https://readinghub.pages.dev, https://classarchive.pages.dev");

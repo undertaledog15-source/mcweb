@@ -5,7 +5,7 @@ import os from "node:os";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
-const origin = process.argv[2] || "https://mcweb-8ek.pages.dev";
+const origin = process.argv[2] || "https://learnacad.dev";
 const monitor = process.argv[3] || "0";
 const site = new URL(origin);
 if (site.protocol !== "https:" || site.origin !== origin || !/^(?:[0-9]|[12][0-9]|3[0-2])$/.test(monitor)) {
