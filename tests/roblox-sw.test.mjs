@@ -66,3 +66,12 @@ test("after a restart, a frame address waits for its page instead of going to th
   assert.equal(await res.text(), "through the tunnel");
   assert.equal(new TextDecoder().decode(w.seen[0].body), "hello");
 });
+
+test("a frame's error page carries COEP, so Chrome shows it instead of 'refused to connect'", async () => {
+  const w = worker([new Response("Internal Service Worker Error: boom", { status: 500 })]);
+  const nav = { url: proxied, mode: "navigate", method: "GET", headers: new Headers(), referrer: "", destination: "iframe", cache: "default" };
+  const res = await w.fetch(nav);
+  assert.equal(res.status, 500);
+  assert.equal(res.headers.get("cross-origin-embedder-policy"), "credentialless");
+  assert.match(await res.text(), /boom/);
+});

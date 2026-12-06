@@ -20,6 +20,17 @@ function isolated(res) {
 	return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
 }
 
+// A page for the frame must say it's fine in an isolated page (COEP), or Chrome refuses it and
+// shows only "refused to connect". Roblox's pages through Scramjet do; its error pages ("Internal
+// Service Worker Error: …") and the server's fallback don't, and those are the ones worth reading.
+function framed(res) {
+	if (res.status === 0 || res.type === "opaqueredirect" || res.headers.has("Cross-Origin-Embedder-Policy")) return res;
+	const headers = new Headers(res.headers);
+	headers.set("Cross-Origin-Embedder-Policy", "credentialless");
+	headers.set("Cross-Origin-Resource-Policy", "same-origin");
+	return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+}
+
 // Roblox answers bursts with 429 (Too Many Requests), and every player here reaches it from the
 // tunnel's few addresses, so it happens. A rate-limited request waits and goes again, for as long
 // as the page that asked is open: the game sees a slow answer, never an error. Meanwhile that
@@ -108,15 +119,18 @@ async function routeRetrying(event) {
 const REVIVE_WAIT = 5000;
 async function routeRevived(event) {
 	for (const end = Date.now() + REVIVE_WAIT; !$scramjetController.shouldRoute(event) && Date.now() < end;) await sleep(20);
-	// (no page answered: it's gone, so the server's fallback may as well have it)
-	return $scramjetController.shouldRoute(event) ? routeRetrying(event) : fetch(event.request);
+	if ($scramjetController.shouldRoute(event)) return routeRetrying(event);
+	// No page answered: it's gone. A frame gets a note (a Roblox page from the server would come
+	// unrewritten); anything else, the server's fallback.
+	if (event.request.mode === "navigate") return new Response("The page stopped answering. Reload it (Quit, then open Roblox again).", { status: 503, headers: { "content-type": "text/plain; charset=utf-8" } });
+	return fetch(event.request);
 }
 
 self.addEventListener("fetch", (event) => {
 	const request = event.request;
 	const url = new URL(request.url);
 	if ($scramjetController.shouldRoute(event) || url.pathname.startsWith(PREFIX)) {
-		event.respondWith(routeRevived(event));
+		event.respondWith(request.mode === "navigate" ? routeRevived(event).then(framed) : routeRevived(event));
 		return;
 	}
 	if (request.method !== "GET" || url.origin !== self.location.origin || !url.pathname.startsWith(OWN) || url.pathname === OWN + "sw.js") return;
