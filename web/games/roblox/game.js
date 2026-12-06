@@ -331,6 +331,7 @@
     let tried = null; // {placeId, at, from, left}: a join sent (from that page); Roblox sends experiences its web player doesn't run back to their page
     let inGame = null; // the placeId of the web player's game, to come back to
     let appLink = null; // the Roblox app link last turned into a join
+    let shownProblem = false; // the note about the web player's false "encountered a problem" is up
 
     async function join(p) {
       const userId = await robloxUserId(el);
@@ -461,6 +462,14 @@
       if (real && document.activeElement !== bar.elements.link) bar.elements.link.value = real;
       if (placeId) inGame = null;
       here.hidden = !placeId;
+      // The web player sometimes shows "Roblox encountered a problem. Check the console and reload."
+      // while it's still loading here, then carries on: say so, rather than have players leave.
+      let problem = false;
+      try { problem = /^https:\/\/play\.roblox\.com\//.test(real) && w.document.body.innerText.includes("Roblox encountered a problem"); } catch {}
+      if (problem !== shownProblem) {
+        shownProblem = problem;
+        status(problem ? "Roblox's \"encountered a problem\" is a false alarm here: don't reload, wait and it keeps loading." : "");
+      }
       // Sent back by the web player (its redirect adds wasmRedirect=1), not just still on the page.
       // (only once the frame has left the page the join was sent from: it's still there until the join loads)
       if (tried && real !== tried.from) tried.left = true;
