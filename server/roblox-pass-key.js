@@ -24,3 +24,16 @@ export async function checkPass(secret, pass, now) {
   for (let i = 0; i < want.length; i++) diff |= want.charCodeAt(i) ^ m[3].charCodeAt(i);
   return diff === 0 ? Number(m[1]) : null;
 }
+
+// The sign-in relay's address reports (tools/roblox-home-exit.mjs -> roblox-lobby/worker.js):
+// the address and the time, signed with the relay's own secret (ROBLOX_RELAY_KEY).
+const EXIT_MS = 5 * 60 * 1000;
+export const signExit = (secret, url, at) => sign(secret, `exit:${url}:${at}`);
+/** Whether a report is signed and from the last 5 minutes. */
+export async function checkExit(secret, url, at, sig, now) {
+  if (!secret || typeof url !== "string" || !Number.isSafeInteger(at) || Math.abs(now - at) > EXIT_MS || typeof sig !== "string") return false;
+  const want = await signExit(secret, url, at);
+  let diff = want.length ^ sig.length;
+  for (let i = 0; i < want.length; i++) diff |= want.charCodeAt(i) ^ sig.charCodeAt(i);
+  return diff === 0;
+}

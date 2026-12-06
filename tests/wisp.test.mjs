@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { allowedHost } from "../server/wisp.js";
 
 test("the Roblox tunnel only reaches Roblox's hosts, by name, on web ports", () => {
-  for (const host of ["www.roblox.com", "apis.roblox.com", "setup.rbxcdn.com", "client.px-cloud.net", "roblox-api.arkoselabs.com"]) {
+  for (const host of ["www.roblox.com", "apis.roblox.com", "setup.rbxcdn.com", "client.px-cloud.net", "collector-pxbf8propw.pxchk.net", "pxbf8propw.px-client.net", "roblox-api.arkoselabs.com"]) {
     assert.equal(allowedHost(host, 443), true, host);
   }
   assert.equal(allowedHost("www.roblox.com", 80), true);

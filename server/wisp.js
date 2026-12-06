@@ -23,7 +23,7 @@ const RETRY_MS = 250;
 
 // Roblox's site, APIs and CDNs, and the bot checks its sign-in uses (Arkose, HUMAN/PerimeterX).
 // Names only, never addresses. (Sentry, its error reports, stays out.)
-const HOSTS = /^([a-z0-9-]+\.)*(roblox\.com|rbxcdn\.com|rbx\.com|robloxlabs\.com|arkoselabs\.com|funcaptcha\.com|px-cloud\.net|px-cdn\.net|perimeterx\.net)$/;
+const HOSTS = /^([a-z0-9-]+\.)*(roblox\.com|rbxcdn\.com|rbx\.com|robloxlabs\.com|arkoselabs\.com|funcaptcha\.com|px-cloud\.net|px-cdn\.net|px-client\.net|pxchk\.net|perimeterx\.net)$/;
 export const allowedHost = (host, port) => (port === 443 || port === 80) && host.length <= 253 && HOSTS.test(host);
 
 const u32 = (n) => {

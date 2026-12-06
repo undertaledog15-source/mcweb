@@ -9,7 +9,9 @@
 // controller.sw.js); net.js is epoxy-transport's. Renamed, along with the frame's prefix and
 // the tunnel's path, so web filters that match well-known proxy file names don't block it.
 // core.js is patched in four places so the $io and $rfs query parameters (the origin and page
-// a request came from) go through the codec too, instead of naming Roblox in plain text.
+// a request came from) go through the codec too, instead of naming Roblox in plain text; and in
+// one more (the client's meta.origin) so a blank frame takes its parent's origin, as in a browser,
+// instead of "null": Roblox's "Press and hold" check sets srcdoc from one, and that threw.
 (() => {
   // This page's folder: /games/roblox/ on the site, /play/ on the Roblox lobby (roblox-lobby/).
   const OWN = location.pathname.replace(/[^/]*$/, "");
@@ -47,6 +49,11 @@
 
   // ?placeId=<n> opens that experience; otherwise Roblox's home page, to pick one.
   const params = new URLSearchParams(location.search);
+  // Roblox's pages and APIs go through a home relay (tools/roblox-home-exit.mjs), so Roblox sees
+  // one home connection instead of Cloudflare's: its sign-in check challenges Cloudflare's
+  // addresses, and a session that moves between addresses gets signed out. The relay the lobby
+  // knows (/api/exit), or with ?exit=local the one on this computer.
+  const LOCAL = params.get("exit") === "local";
   const place = params.get("placeId");
   const START = place && /^\d{1,20}$/.test(place)
     ? `https://play.roblox.com/games/start?placeId=${place}`
@@ -56,12 +63,19 @@
   // renderer=webgl. Its WebGPU needs BC or ETC2 texture compression; without that (or without
   // WebGPU at all, as on most Chromebooks) it's WebGL 2. ?renderer=webgl|webgpu here picks one.
   let renderer = "webgpu";
+  let drawnBy = ""; // for the bar: the renderer, the graphics chip, and why not WebGPU
   async function pickRenderer() {
     const asked = params.get("renderer");
-    if (asked === "webgl" || asked === "webgpu") return asked;
     const adapter = navigator.gpu && await navigator.gpu.requestAdapter({ powerPreference: "high-performance" }).catch(() => null);
-    if (adapter && (adapter.features.has("texture-compression-bc") || adapter.features.has("texture-compression-etc2"))) return "webgpu";
-    return document.createElement("canvas").getContext("webgl2") ? "webgl" : null;
+    const compressed = !!adapter && (adapter.features.has("texture-compression-bc") || adapter.features.has("texture-compression-etc2"));
+    const gl = document.createElement("canvas").getContext("webgl2");
+    const picked = asked === "webgl" || asked === "webgpu" ? asked : compressed ? "webgpu" : gl ? "webgl" : null;
+    const info = adapter?.info;
+    const debug = gl?.getExtension("WEBGL_debug_renderer_info");
+    const chip = (info && (info.description || [info.vendor, info.architecture].filter(Boolean).join(" "))) || (debug && gl.getParameter(debug.UNMASKED_RENDERER_WEBGL)) || "unknown GPU";
+    const why = picked !== "webgl" ? "" : asked ? " (asked)" : !navigator.gpu ? " (no WebGPU here)" : !adapter ? " (WebGPU off)" : " (WebGPU without BC/ETC2)";
+    drawnBy = `${picked === "webgpu" ? "WebGPU" : "WebGL"}${why} · ${chip}`;
+    return picked;
   }
   // A web player address, set to this browser's renderer.
   function withRenderer(href) {
@@ -131,18 +145,31 @@
     const picked = await pickRenderer();
     if (!picked) return fail("Roblox needs WebGPU or WebGL 2, and this browser offers neither. Turn on hardware acceleration, or use an up-to-date Chrome or Edge.");
     renderer = picked;
+    const gpu = $("roblox-gpu");
+    if (gpu) gpu.textContent = gpu.title = drawnBy;
     let reg;
     try { reg = await worker(); } catch { return fail("Couldn't start the page's worker. Reload and try again."); }
     if (!crossOriginIsolated) {
       // First visit: the worker wasn't serving this page yet. Once more, through it.
-      if (sessionStorage.getItem(RELOADED)) return fail("This page couldn't be isolated, so Roblox can't run. Reload and try again.");
+      // (cleared, so "Reload and try again" gets a fresh reload rather than this same error)
+      if (sessionStorage.getItem(RELOADED)) return sessionStorage.removeItem(RELOADED), fail("This page couldn't be isolated, so Roblox can't run. Reload and try again.");
       sessionStorage.setItem(RELOADED, "1");
       location.reload();
       return;
     }
     sessionStorage.removeItem(RELOADED);
+    let home = LOCAL ? "ws://127.0.0.1:4500/" : null;
+    // (through the lobby's /api/home: the browser never reaches the relay's own address, which
+    // school filters may block; the lobby connects to it from Cloudflare)
+    if (!home && window.robloxLobby && (await fetch("/api/exit").then((r) => r.json()).catch(() => null))?.url) {
+      home = `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/api/home`;
+    }
+    // (a relay that doesn't answer, say its computer went off, is skipped: Cloudflare's tunnel it is)
+    if (home && !LOCAL && !(await answers(`${home}?pass=${encodeURIComponent(pass || "")}`))) home = null;
     try {
-      const transport = new EpoxyTransport.default({ wisp: `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}${TUNNEL}${pass ? `?pass=${encodeURIComponent(pass)}` : ""}` });
+      const link = `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}${TUNNEL}${pass ? `?pass=${encodeURIComponent(pass)}` : ""}`;
+      const tunnel = spread(Array.from({ length: TUNNELS }, () => new EpoxyTransport.default({ wisp: link })));
+      const transport = home ? signInSplit(new EpoxyTransport.default({ wisp: `${home}?pass=${encodeURIComponent(pass || "")}` }), tunnel) : tunnel;
       const controller = new $scramjetController.Controller({
         serviceworker: reg.active,
         transport,
@@ -152,6 +179,14 @@
           injectPath: OWN + "vendor/page.js",
           wasmPath: OWN + "vendor/core.wasm",
           codec,
+        },
+        // The web player's own code (its page and its engine's JavaScript: every graphics call goes
+        // through it) runs without Scramjet wrapping every obj[key], about a third slower in a tight
+        // loop. Its addresses (location etc.) are read by name, which is still rewritten. Roblox's
+        // site keeps it. (Sourcemaps stay on everywhere: off for one site, scripts rewritten for
+        // another still call their function there, and they only cost once per script.)
+        scramjetConfig: {
+          siteFlags: { "^https://(play\\.roblox\\.com|setup\\.rbxcdn\\.com)/": { disableComputedWrap: true } },
         },
       });
       await controller.wait();
@@ -169,15 +204,60 @@
     }
   }
 
+  // Several tunnels, each its own request on Cloudflare with its own 6 connections at a time
+  // (server/wisp.js), with requests taken in turn: a game's hundreds of files load 24 at a time,
+  // not 6.
+  const TUNNELS = 4;
+  function spread(all) {
+    let next = 0;
+    const pick = () => all[next++ % all.length];
+    return {
+      get ready() { return all.every((t) => t.ready); },
+      // (one after the other: they share one Wasm module, and loading it twice at once breaks it)
+      async init() { for (const t of all) if (!t.ready) await t.init(); },
+      meta() {},
+      request: (...args) => pick().request(...args),
+      connect: (...args) => pick().connect(...args),
+    };
+  }
+
+  // Through the home relay: only what carries the Roblox session or the bot checks goes home (its
+  // pages and APIs, and the bot checks); its file CDN (scripts, styles, images: most of the bytes)
+  // stays on the lobby's tunnel, so the home connection carries little.
+  const VIA_HOME = /(^|\.)(roblox\.com|arkoselabs\.com|funcaptcha\.com|px-cloud\.net|px-cdn\.net|px-client\.net|pxchk\.net|perimeterx\.net)$/;
+  function signInSplit(home, tunnel) {
+    const pick = (url) => (VIA_HOME.test(url.hostname) ? home : tunnel);
+    return {
+      get ready() { return home.ready && tunnel.ready; },
+      // (one after the other: both share one Wasm module, and loading it twice at once breaks it)
+      async init() { if (!home.ready) await home.init(); if (!tunnel.ready) await tunnel.init(); },
+      meta() {},
+      request: (remote, ...rest) => pick(remote).request(remote, ...rest),
+      connect: (url, ...rest) => pick(url).connect(url, ...rest),
+    };
+  }
+
+  // Whether a Wisp server answers there (its first message) within 5 seconds.
+  const answers = (url) => new Promise((resolve) => {
+    let ws;
+    const done = (ok) => { clearTimeout(timer); try { ws.close(); } catch {} resolve(ok); };
+    const timer = setTimeout(() => done(false), 5000);
+    try { ws = new WebSocket(url); } catch { return done(false); }
+    ws.onmessage = () => done(true);
+    ws.onerror = ws.onclose = () => done(false);
+  });
+
   // The signed-in Roblox user's id, from the page in the frame, or Roblox's API through it.
+  // (the last one seen, when the frame holds something else: an error page, say)
+  let lastUserId = null;
   async function robloxUserId(el) {
     try {
       const id = el.contentDocument.querySelector('meta[name="user-data"]')?.dataset.userid;
-      if (id) return id;
+      if (id) return (lastUserId = id);
       const r = await el.contentWindow.fetch("https://users.roblox.com/v1/users/authenticated", { credentials: "include" });
-      if (r.ok) return String((await r.json()).id);
+      if (r.ok) return (lastUserId = String((await r.json()).id));
     } catch {}
-    return null;
+    return lastUserId;
   }
 
   // Roblox's site adds wasmJoinId to its own "Play in browser" button for the experiences it
@@ -231,12 +311,27 @@
 
   // Joins happen in Roblox's web player: the site's own Play and Join buttons (caught above),
   // or "Play here" on an experience's page. Leaving a game comes back to that experience's page.
+  // The web player sizes its game canvas by the screen's pixel density, read when the game starts
+  // (seconds after the page loads, so this is in time). On a sharp screen (a Chromebook's is often
+  // 1.5 to 2) that's up to 4 times the pixels to draw; a weak GPU runs far smoother at 1, a little
+  // softer. Low res (the bar's switch, remembered) goes to 0.6: about a third of the pixels.
+  const LOW_RES = "roblox:low-res";
+  const lowRes = () => localStorage.getItem(LOW_RES) === "1";
+  function normalPixels(w) {
+    if (!w || w.__normalPixels) return;
+    w.__normalPixels = true;
+    const target = lowRes() ? 0.6 : 1;
+    if (w.devicePixelRatio > target) Object.defineProperty(w, "devicePixelRatio", { get: () => target, configurable: true });
+  }
+
   function watchGamePages(el, frame) {
     const here = $("roblox-here");
     let placeId = null;
     let query = null; // the experience page's own query: a server or private server to join
-    let tried = null; // {placeId, at}: a join sent; Roblox sends experiences its web player doesn't run back to their page
+    let tried = null; // {placeId, at, from, left}: a join sent (from that page); Roblox sends experiences its web player doesn't run back to their page
     let inGame = null; // the placeId of the web player's game, to come back to
+    let appLink = null; // the Roblox app link last turned into a join
+    let shownProblem = false; // the note about the web player's false "encountered a problem" is up
 
     async function join(p) {
       const userId = await robloxUserId(el);
@@ -245,7 +340,9 @@
       for (const k of ["placeId", "gameInstanceId", "privateServerLinkCode", "accessCode", "launchData", "eventId"]) if (p[k]) url.searchParams.set(k, p[k]);
       url.searchParams.set("joinAttemptId", crypto.randomUUID());
       url.searchParams.set("wasmJoinId", await wasmJoinId(userId));
-      tried = { placeId: p.placeId, at: Date.now() };
+      let from = "";
+      try { from = realUrl(el.contentWindow.location.pathname); } catch {}
+      tried = { placeId: p.placeId, at: Date.now(), from };
       status("");
       frame.go(withRenderer(url.href));
     }
@@ -299,6 +396,16 @@
       frame.go(u.href);
     });
 
+    // Low res: remembered, and a game already running starts again with it (its canvas is sized at the start).
+    const low = $("roblox-lowres");
+    const showLow = () => low?.setAttribute("aria-pressed", String(lowRes()));
+    showLow();
+    low?.addEventListener("click", () => {
+      if (lowRes()) localStorage.removeItem(LOW_RES); else localStorage.setItem(LOW_RES, "1");
+      showLow();
+      try { if (/^https:\/\/play\.roblox\.com\//.test(realUrl(el.contentWindow.location.pathname))) el.contentWindow.location.reload(); } catch {}
+    });
+
     here.addEventListener("click", () => {
       if (placeId) join({ placeId, ...Object.fromEntries(["gameInstanceId", "privateServerLinkCode", "launchData", "eventId"].map((k) => [k, query?.get(k)])) });
     });
@@ -309,10 +416,30 @@
       // Leaving the game (or its error screen's Leave): the web player closes its tab, or in a frame goes to about:blank.
       let real = "";
       try { real = realUrl(w.location.pathname); } catch {}
+      if (/^https:\/\/play\.roblox\.com\//.test(real)) normalPixels(w);
       if (href === "about:blank" || real === "about:blank") {
         if (inGame) frame.go(`https://www.roblox.com/games/${inGame}`);
         inGame = null;
         return;
+      }
+      // Roblox's app link (ro.blox.com, where its Play button goes on devices that can run its app,
+      // like Chromebooks): the tunnel doesn't reach it, so the join it carries (af_dp, a roblox://
+      // link) goes to the web player instead.
+      if (real && real !== appLink) {
+        let u = null;
+        try { u = new URL(real); } catch {}
+        if (u && /(^|\.)ro\.blox\.com$/i.test(u.hostname)) {
+          appLink = real;
+          // (roblox://experiences/start?placeId=…, roblox://placeId=…&…: read the keys wherever they are,
+          // in the whole link, its own encoding undone)
+          let all = real;
+          for (let i = 0; i < 3 && /%[0-9a-f]{2}/i.test(all); i++) try { all = decodeURIComponent(all); } catch { break; }
+          const read = (k) => all.match(new RegExp(`[?&/]${k}=([^&#]*)`, "i"))?.[1] || null;
+          const p = Object.fromEntries(["placeId", "gameInstanceId", "privateServerLinkCode", "accessCode", "launchData", "eventId"].map((k) => [k, read(k)]));
+          if (/^\d{1,20}$/.test(p.placeId || "")) join(p);
+          else status("Roblox tried to open its app. Use Play here on the experience's page.", "locked");
+          return;
+        }
       }
       // An experience's page: /games/<placeId>/..., or /games/start?placeId=<n> (where the web
       // player sends experiences it doesn't run).
@@ -329,13 +456,24 @@
         const m = u.hostname === "www.roblox.com" && u.pathname.match(/^\/(?:[a-z]{2}\/)?games\/(\d{1,20}|start)(?:\/|$)/);
         id = !m ? null : m[1] === "start" ? u.searchParams.get("placeId") : m[1];
       } catch {}
+      try { const uid = w.document.querySelector('meta[name="user-data"]')?.dataset.userid; if (uid) lastUserId = uid; } catch {}
       placeId = id && /^\d{1,20}$/.test(id) ? id : null;
       // The bar shows where the frame is, unless the player is typing in it.
       if (real && document.activeElement !== bar.elements.link) bar.elements.link.value = real;
       if (placeId) inGame = null;
       here.hidden = !placeId;
+      // The web player sometimes shows "Roblox encountered a problem. Check the console and reload."
+      // while it's still loading here, then carries on: say so, rather than have players leave.
+      let problem = false;
+      try { problem = /^https:\/\/play\.roblox\.com\//.test(real) && w.document.body.innerText.includes("Roblox encountered a problem"); } catch {}
+      if (problem !== shownProblem) {
+        shownProblem = problem;
+        status(problem ? "Roblox's \"encountered a problem\" is a false alarm here: don't reload, wait and it keeps loading." : "");
+      }
       // Sent back by the web player (its redirect adds wasmRedirect=1), not just still on the page.
-      if (tried && query?.get("wasmRedirect") === "1" && placeId === tried.placeId && Date.now() - tried.at < 30_000) {
+      // (only once the frame has left the page the join was sent from: it's still there until the join loads)
+      if (tried && real !== tried.from) tried.left = true;
+      if (tried?.left && query?.get("wasmRedirect") === "1" && placeId === tried.placeId && Date.now() - tried.at < 30_000) {
         status("Roblox doesn't run this experience in its web player yet. Try another one.", "locked");
         tried = null;
       } else if (tried && Date.now() - tried.at >= 30_000) tried = null;
@@ -348,6 +486,12 @@
     setTimeout(() => location.replace("/#/library/roblox"), 600);
   });
   play.addEventListener("click", start);
+  // A new sw.js takes over open pages (skipWaiting, clients.claim) without knowing this one's
+  // frames, so their requests would miss it: reload, and carry on by itself if Roblox was running.
+  if (navigator.serviceWorker?.controller) navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (document.body.dataset.gameActive === "true") sessionStorage.setItem(RELOADED, "1");
+    location.reload();
+  }, { once: true });
   // Back from the first-visit reload: carry on by itself. On the lobby, arriving from the
   // site's PLAY (#play) too: its loading screen only starts pages under /games/.
   // (with no loading screen on the page, it always starts by itself: on the site that's the trip to the lobby)

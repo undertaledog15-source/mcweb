@@ -106,7 +106,7 @@
   }
 
   // ---- V / AB: invite cards ----
-  const SITE_HOSTS = ["mcweb-8ek.pages.dev", "backuplauncher.pages.dev", "gamelauncher.pages.dev", "studyportal-ay5.pages.dev", "mathworksheets-bz8.pages.dev", "readinghub.pages.dev", "classarchive.pages.dev"];
+  const SITE_HOSTS = ["learnacad.dev", "mcweb-8ek.pages.dev", "backuplauncher.pages.dev", "gamelauncher.pages.dev", "studyportal-ay5.pages.dev", "mathworksheets-bz8.pages.dev", "readinghub.pages.dev", "classarchive.pages.dev"];
   /** The invite code if this link is one of the site's invite links. */
   const inviteIn = (url) => {
     try {
