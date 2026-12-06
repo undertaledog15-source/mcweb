@@ -213,14 +213,16 @@
   });
 
   // The signed-in Roblox user's id, from the page in the frame, or Roblox's API through it.
+  // (the last one seen, when the frame holds something else: an error page, say)
+  let lastUserId = null;
   async function robloxUserId(el) {
     try {
       const id = el.contentDocument.querySelector('meta[name="user-data"]')?.dataset.userid;
-      if (id) return id;
+      if (id) return (lastUserId = id);
       const r = await el.contentWindow.fetch("https://users.roblox.com/v1/users/authenticated", { credentials: "include" });
-      if (r.ok) return String((await r.json()).id);
+      if (r.ok) return (lastUserId = String((await r.json()).id));
     } catch {}
-    return null;
+    return lastUserId;
   }
 
   // Roblox's site adds wasmJoinId to its own "Play in browser" button for the experiences it
@@ -280,6 +282,7 @@
     let query = null; // the experience page's own query: a server or private server to join
     let tried = null; // {placeId, at}: a join sent; Roblox sends experiences its web player doesn't run back to their page
     let inGame = null; // the placeId of the web player's game, to come back to
+    let appLink = null; // the Roblox app link last turned into a join
 
     async function join(p) {
       const userId = await robloxUserId(el);
@@ -357,6 +360,25 @@
         inGame = null;
         return;
       }
+      // Roblox's app link (ro.blox.com, where its Play button goes on devices that can run its app,
+      // like Chromebooks): the tunnel doesn't reach it, so the join it carries (af_dp, a roblox://
+      // link) goes to the web player instead.
+      if (real && real !== appLink) {
+        let u = null;
+        try { u = new URL(real); } catch {}
+        if (u && /(^|\.)ro\.blox\.com$/i.test(u.hostname)) {
+          appLink = real;
+          // (roblox://experiences/start?placeId=…, roblox://placeId=…&…: read the keys wherever they are,
+          // in the whole link, its own encoding undone)
+          let all = real;
+          for (let i = 0; i < 3 && /%[0-9a-f]{2}/i.test(all); i++) try { all = decodeURIComponent(all); } catch { break; }
+          const read = (k) => all.match(new RegExp(`[?&/]${k}=([^&#]*)`, "i"))?.[1] || null;
+          const p = Object.fromEntries(["placeId", "gameInstanceId", "privateServerLinkCode", "accessCode", "launchData", "eventId"].map((k) => [k, read(k)]));
+          if (/^\d{1,20}$/.test(p.placeId || "")) join(p);
+          else status("Roblox tried to open its app. Use Play here on the experience's page.", "locked");
+          return;
+        }
+      }
       // An experience's page: /games/<placeId>/..., or /games/start?placeId=<n> (where the web
       // player sends experiences it doesn't run).
       let id = null;
@@ -372,6 +394,7 @@
         const m = u.hostname === "www.roblox.com" && u.pathname.match(/^\/(?:[a-z]{2}\/)?games\/(\d{1,20}|start)(?:\/|$)/);
         id = !m ? null : m[1] === "start" ? u.searchParams.get("placeId") : m[1];
       } catch {}
+      try { const uid = w.document.querySelector('meta[name="user-data"]')?.dataset.userid; if (uid) lastUserId = uid; } catch {}
       placeId = id && /^\d{1,20}$/.test(id) ? id : null;
       // The bar shows where the frame is, unless the player is typing in it.
       if (real && document.activeElement !== bar.elements.link) bar.elements.link.value = real;
