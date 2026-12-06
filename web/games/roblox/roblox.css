@@ -22,6 +22,9 @@ body[data-game-active="true"] .ls-fab { display: none; }
 #roblox-link input:focus { outline: 2px solid var(--accent, #5b8cff); outline-offset: -1px; }
 .rb-status { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.8; }
 .rb-status[data-state="locked"] { color: #ff9a9a; opacity: 1; }
+/* What draws the game (renderer, graphics chip), for telling why a device runs slowly. */
+.rb-gpu { flex: 0 1 auto; max-width: 30ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.55; font-size: 12px; }
+#roblox-lowres[aria-pressed="true"] { background: rgba(91, 140, 255, 0.3); border-color: rgba(91, 140, 255, 0.7); }
 #roblox-here { margin-left: auto; }
 #roblox-here[hidden] { display: none; }
 #runtime-status[data-state="locked"] { color: var(--bad, #ff8a8a); }

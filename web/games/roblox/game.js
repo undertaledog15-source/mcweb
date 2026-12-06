@@ -63,12 +63,19 @@
   // renderer=webgl. Its WebGPU needs BC or ETC2 texture compression; without that (or without
   // WebGPU at all, as on most Chromebooks) it's WebGL 2. ?renderer=webgl|webgpu here picks one.
   let renderer = "webgpu";
+  let drawnBy = ""; // for the bar: the renderer, the graphics chip, and why not WebGPU
   async function pickRenderer() {
     const asked = params.get("renderer");
-    if (asked === "webgl" || asked === "webgpu") return asked;
     const adapter = navigator.gpu && await navigator.gpu.requestAdapter({ powerPreference: "high-performance" }).catch(() => null);
-    if (adapter && (adapter.features.has("texture-compression-bc") || adapter.features.has("texture-compression-etc2"))) return "webgpu";
-    return document.createElement("canvas").getContext("webgl2") ? "webgl" : null;
+    const compressed = !!adapter && (adapter.features.has("texture-compression-bc") || adapter.features.has("texture-compression-etc2"));
+    const gl = document.createElement("canvas").getContext("webgl2");
+    const picked = asked === "webgl" || asked === "webgpu" ? asked : compressed ? "webgpu" : gl ? "webgl" : null;
+    const info = adapter?.info;
+    const debug = gl?.getExtension("WEBGL_debug_renderer_info");
+    const chip = (info && (info.description || [info.vendor, info.architecture].filter(Boolean).join(" "))) || (debug && gl.getParameter(debug.UNMASKED_RENDERER_WEBGL)) || "unknown GPU";
+    const why = picked !== "webgl" ? "" : asked ? " (asked)" : !navigator.gpu ? " (no WebGPU here)" : !adapter ? " (WebGPU off)" : " (WebGPU without BC/ETC2)";
+    drawnBy = `${picked === "webgpu" ? "WebGPU" : "WebGL"}${why} · ${chip}`;
+    return picked;
   }
   // A web player address, set to this browser's renderer.
   function withRenderer(href) {
@@ -138,6 +145,8 @@
     const picked = await pickRenderer();
     if (!picked) return fail("Roblox needs WebGPU or WebGL 2, and this browser offers neither. Turn on hardware acceleration, or use an up-to-date Chrome or Edge.");
     renderer = picked;
+    const gpu = $("roblox-gpu");
+    if (gpu) gpu.textContent = gpu.title = drawnBy;
     let reg;
     try { reg = await worker(); } catch { return fail("Couldn't start the page's worker. Reload and try again."); }
     if (!crossOriginIsolated) {
@@ -297,11 +306,14 @@
   // The web player sizes its game canvas by the screen's pixel density, read when the game starts
   // (seconds after the page loads, so this is in time). On a sharp screen (a Chromebook's is often
   // 1.5 to 2) that's up to 4 times the pixels to draw; a weak GPU runs far smoother at 1, a little
-  // softer.
+  // softer. Low res (the bar's switch, remembered) goes to 0.6: about a third of the pixels.
+  const LOW_RES = "roblox:low-res";
+  const lowRes = () => localStorage.getItem(LOW_RES) === "1";
   function normalPixels(w) {
-    if (!w || w.__normalPixels || !(w.devicePixelRatio > 1)) return;
+    if (!w || w.__normalPixels) return;
     w.__normalPixels = true;
-    Object.defineProperty(w, "devicePixelRatio", { get: () => 1, configurable: true });
+    const target = lowRes() ? 0.6 : 1;
+    if (w.devicePixelRatio > target) Object.defineProperty(w, "devicePixelRatio", { get: () => target, configurable: true });
   }
 
   function watchGamePages(el, frame) {
@@ -373,6 +385,16 @@
       const m = u.pathname.match(/^\/(?:[a-z]{2}\/)?games\/(\d{1,20})(?:\/|$)/);
       if (m) return join({ placeId: m[1], ...Object.fromEntries(["gameInstanceId", "privateServerLinkCode", "launchData", "eventId"].map((k) => [k, u.searchParams.get(k)])) });
       frame.go(u.href);
+    });
+
+    // Low res: remembered, and a game already running starts again with it (its canvas is sized at the start).
+    const low = $("roblox-lowres");
+    const showLow = () => low?.setAttribute("aria-pressed", String(lowRes()));
+    showLow();
+    low?.addEventListener("click", () => {
+      if (lowRes()) localStorage.removeItem(LOW_RES); else localStorage.setItem(LOW_RES, "1");
+      showLow();
+      try { if (/^https:\/\/play\.roblox\.com\//.test(realUrl(el.contentWindow.location.pathname))) el.contentWindow.location.reload(); } catch {}
     });
 
     here.addEventListener("click", () => {
