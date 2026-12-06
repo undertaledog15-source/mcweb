@@ -14,7 +14,7 @@
 //  - otherwise a quick tunnel: a new *.trycloudflare.com address each start.
 //
 // Just for you, on your own computer: node tools/roblox-home-exit.mjs, then open the lobby with
-// ?exit=local, e.g. https://lab.learnacad.dev/play/?exit=local
+// ?exit=local, e.g. https://brickhall.pages.dev/play/?exit=local
 //
 // Listens on 127.0.0.1 only, reaches only the tunnel's hosts (allowedHost), only answers the
 // lobby's pages (ORIGINS), and with --tunnel only players with a pass from the Launcher (the lobby
@@ -33,7 +33,7 @@ export const PORT = 4500;
 const KEY = process.env.ROBLOX_RELAY_KEY || "";
 // Passes are checked (by the lobby) when the relay is shared: with --tunnel, or a key.
 const CHECK = !!KEY || process.argv.includes("--tunnel");
-const LOBBY = (process.env.ROBLOX_LOBBY || "https://lab.learnacad.dev").replace(/\/$/, "");
+const LOBBY = (process.env.ROBLOX_LOBBY || "https://brickhall.pages.dev").replace(/\/$/, "");
 const ORIGINS = /^(https:\/\/([a-z0-9-]+\.)?(brickhall\.pages\.dev|learnacad\.dev)|http:\/\/(localhost|127\.0\.0\.1):\d+)$/;
 const TOKEN = process.env.TUNNEL_TOKEN || "";
 const FIXED = process.env.ROBLOX_RELAY_URL || "";

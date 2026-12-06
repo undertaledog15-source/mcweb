@@ -33,12 +33,6 @@ function sameOrigin(request) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    // The old address (brickhall.pages.dev) sends pages to the new one (HOME). Not /api/: the
-    // relay reports there, and pages still open there keep their tunnel. (branch previews, at
-    // <branch>.brickhall.pages.dev, stay where they are)
-    if (env.HOME && url.hostname === "brickhall.pages.dev" && !url.pathname.startsWith("/api/")) {
-      return Response.redirect(`${env.HOME.replace(/\/$/, "")}${url.pathname}${url.search}`, 302);
-    }
     // (/api/wisp: the old page's name for it, for a tab still open from before)
     if (url.pathname === "/api/link" || url.pathname === "/api/wisp") {
       if (request.method !== "GET" || request.headers.get("upgrade") !== "websocket") return text("WebSocket only.", 426);
