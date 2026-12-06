@@ -150,8 +150,10 @@
     }
     sessionStorage.removeItem(RELOADED);
     let home = LOCAL ? "ws://127.0.0.1:4500/" : null;
-    if (!home && window.robloxLobby) {
-      home = (await fetch("/api/exit").then((r) => r.json()).catch(() => null))?.url || null;
+    // (through the lobby's /api/home: the browser never reaches the relay's own address, which
+    // school filters may block; the lobby connects to it from Cloudflare)
+    if (!home && window.robloxLobby && (await fetch("/api/exit").then((r) => r.json()).catch(() => null))?.url) {
+      home = `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/api/home`;
     }
     // (a relay that doesn't answer, say its computer went off, is skipped: Cloudflare's tunnel it is)
     if (home && !LOCAL && !(await answers(`${home}?pass=${encodeURIComponent(pass || "")}`))) home = null;

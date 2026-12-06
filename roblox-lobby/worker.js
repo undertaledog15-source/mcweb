@@ -8,6 +8,8 @@
 //   /api/exit         the sign-in relay's current address (tools/roblox-home-exit.mjs): GET for
 //                     the page, POST (signed) from the relay; kept in KV (EXITS) for 10 minutes
 //   /api/pass?pass=…  whether a pass is good, for the relay (which doesn't hold the pass key)
+//   /api/home?pass=…  the sign-in relay, through here: players' browsers only ever reach this
+//                     address, never the relay's own (which filters may block)
 //   /play/            the Roblox page (no "roblox" in its addresses, for web filters to match)
 //   /play/~/p/…       frame addresses its service worker couldn't answer (server/roblox-fallback.js)
 //   /                 -> the Launcher (SITE), so its links (/#/library/roblox, ...) lead home:
@@ -28,6 +30,27 @@ function sameOrigin(request) {
   if (origin && origin !== own) return false;
   const site = request.headers.get("sec-fetch-site");
   return !site || site === "same-origin" || site === "none";
+}
+
+// A WebSocket to the relay, from here, joined to the player's: messages pass through as they are
+// (Wisp, with the TLS to Roblox inside it, so this only sees encrypted bytes).
+async function relaySocket(exit, pass, origin) {
+  const res = await fetch(`${exit.replace(/^ws/, "http")}?pass=${encodeURIComponent(pass)}`, {
+    headers: { upgrade: "websocket", origin },
+  }).catch(() => null);
+  const far = res?.webSocket;
+  if (!far) return text("The relay didn't answer.", 502);
+  const [player, near] = Object.values(new WebSocketPair());
+  far.accept();
+  near.accept();
+  const join = (from, to) => {
+    from.addEventListener("message", (e) => { try { to.send(e.data); } catch {} });
+    from.addEventListener("close", (e) => { try { to.close(e.code === 1005 || e.code === 1006 ? 1000 : e.code, e.reason); } catch {} });
+    from.addEventListener("error", () => { try { to.close(1011, "relay"); } catch {} });
+  };
+  join(near, far);
+  join(far, near);
+  return new Response(null, { status: 101, webSocket: player });
 }
 
 export default {
@@ -55,6 +78,15 @@ export default {
       if (exit) await env.EXITS.put("relay", exit, { expirationTtl: 600 });
       else await env.EXITS.delete("relay");
       return new Response(null, { status: 204 });
+    }
+    if (url.pathname === "/api/home") {
+      if (request.method !== "GET" || request.headers.get("upgrade") !== "websocket") return text("WebSocket only.", 426);
+      if (!sameOrigin(request)) return text("Wrong origin.", 403);
+      const pass = url.searchParams.get("pass");
+      if (!(await checkPass(env.ROBLOX_PASS_KEY, pass, Date.now()))) return text("Open Roblox from the Launcher again.", 401);
+      const exit = env.EXITS && (await env.EXITS.get("relay"));
+      if (!exit) return text("No relay.", 503);
+      return relaySocket(exit, pass, url.origin);
     }
     if (url.pathname === "/api/pass") {
       const ok = !!(await checkPass(env.ROBLOX_PASS_KEY, url.searchParams.get("pass"), Date.now()));
