@@ -180,6 +180,14 @@
           wasmPath: OWN + "vendor/core.wasm",
           codec,
         },
+        // The web player's own code (its page and its engine's JavaScript: every graphics call goes
+        // through it) runs without Scramjet wrapping every obj[key], about a third slower in a tight
+        // loop. Its addresses (location etc.) are read by name, which is still rewritten. Roblox's
+        // site keeps it. (Sourcemaps stay on everywhere: off for one site, scripts rewritten for
+        // another still call their function there, and they only cost once per script.)
+        scramjetConfig: {
+          siteFlags: { "^https://(play\\.roblox\\.com|setup\\.rbxcdn\\.com)/": { disableComputedWrap: true } },
+        },
       });
       await controller.wait();
       const el = $("roblox-frame");
