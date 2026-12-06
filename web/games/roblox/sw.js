@@ -58,19 +58,20 @@ function give(g) {
 	g.busy--;
 	g.waiting.shift()?.();
 }
-// The Roblox host a proxied address is for (PREFIX<controller>/<frame>/<encoded URL>, encoded
+// The Roblox address a proxied one is for (PREFIX<controller>/<frame>/<encoded URL>, encoded
 // as game.js's codec does: XOR 0x5a, base64url).
-function realHost(url) {
+function realUrl(url) {
 	try {
 		const path = new URL(url).pathname;
 		const m = path.startsWith(PREFIX) && path.slice(PREFIX.length).match(/^[^/]+\/[^/]+\/([^/]+)/);
-		if (!m) return "";
+		if (!m) return null;
 		const s = atob(m[1].replace(/-/g, "+").replace(/_/g, "/"));
 		const b = new Uint8Array(s.length);
 		for (let i = 0; i < s.length; i++) b[i] = s.charCodeAt(i) ^ 0x5a;
-		return new URL(new TextDecoder().decode(b)).hostname;
-	} catch { return ""; }
+		return new URL(new TextDecoder().decode(b));
+	} catch { return null; }
 }
+function realHost(url) { return realUrl(url)?.hostname || ""; }
 // How long to wait: the answer's Retry-After (seconds), or a doubling wait with jitter.
 function backoff(res, attempt) {
 	const after = Number(res.headers.get("retry-after"));
@@ -126,10 +127,33 @@ async function routeRevived(event) {
 	return fetch(event.request);
 }
 
+// The web player's files (setup.rbxcdn.com/webclient/version-<hash>-RobloxWebClient/...) never change: a new
+// version gets new addresses. They're big (the engine about 100 MB, its shaders 30 MB), and through
+// the tunnel the browser's own cache never sees them, so every visit fetched and decrypted them
+// all again. They're kept here instead, and a new version's first file clears the old version's.
+// (Not scripts: Scramjet rewrites those, and its rewriting can change with an update.)
+const KEEP = /^https:\/\/setup\.rbxcdn\.com\/(?:webclient\/)?(version-[0-9a-f]+)-RobloxWebClient\//;
+const KEPT = "roblox-web-player";
+async function routeKept(event, real, version) {
+	const store = await caches.open(KEPT);
+	const hit = await store.match(real);
+	if (hit) return hit;
+	const res = await routeRevived(event);
+	if (res.status === 200) {
+		event.waitUntil(store.put(real, res.clone())
+			.then(async () => { for (const k of await store.keys()) if (!k.url.includes(`/${version}-`)) await store.delete(k); })
+			.catch(() => {})); // (out of space: it just isn't kept)
+	}
+	return res;
+}
+
 self.addEventListener("fetch", (event) => {
 	const request = event.request;
 	const url = new URL(request.url);
 	if ($scramjetController.shouldRoute(event) || url.pathname.startsWith(PREFIX)) {
+		const real = request.method === "GET" && !request.headers.has("range") && !["script", "worker", "sharedworker", "document", "iframe"].includes(request.destination) && realUrl(request.url);
+		const version = real && real.href.match(KEEP)?.[1];
+		if (version) return event.respondWith(routeKept(event, real.href, version));
 		event.respondWith(request.mode === "navigate" ? routeRevived(event).then(framed) : routeRevived(event));
 		return;
 	}
