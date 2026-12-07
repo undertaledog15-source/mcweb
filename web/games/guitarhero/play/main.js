@@ -4,6 +4,7 @@
 import { openSongStore, mountSongs, writeFile } from "./songs.js";
 import { midiKey, startMidi } from "./midi.js";
 import { adapt, isLowEnd, startScale } from "./perf.js";
+import { optimizeAudioQueue } from "./audio-queue.js";
 
 const host = parent !== self ? parent.GuitarHeroHost : null;
 // The page's social hotkey, ahead of the game's own key listeners.
@@ -53,6 +54,7 @@ try {
 	const account = String(host?.account || "local").replace(/[^\w-]/g, "");
 	const store = await openSongStore("mcweb-guitarhero-songs-" + account);
 	self.yargSongs = store;
+	optimizeAudioQueue(self, store);
 
 	// A MIDI keyboard, if the player turned it on (the game starts without waiting for it).
 	if (localStorage.getItem(midiKey(account)) === "1" && navigator.requestMIDIAccess) {

@@ -756,7 +756,12 @@ html.lx-pad .cx-search-wrap:focus-within { box-shadow: 0 0 0 3px var(--t-color-f
   .cx-bg-img, .cx-refilter .cx-gtile, .cx-refilter .cx-empty { animation: none !important; }
   .cx-top .cx-round::after, .cx-filter::after { transition: none; }
 }
-.cx-grid-tiles > .cx-empty { grid-column: 1 / -1; }
+.cx-grid-tiles > .cx-empty { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 16px; overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  .cx-grid .cx-subhead { flex-wrap: wrap; gap: 8px; padding-bottom: 12px; }
+  .cx-grid .cx-search-wrap { flex: 1 0 100%; box-sizing: border-box; }
+  .cx-grid .cx-search { flex: 1; min-width: 0; }
+}
 
 /* an install running from the console's big button (launcher/installs.js) */
 .cx-play.busy { cursor: default; background: var(--t-color-1a9fff-alpha-0_2) !important; color: var(--t-color-ffffff) !important; }

@@ -44,13 +44,15 @@ export const BETS = (() => {
 /** Chips returned for a bet on `key` when `n` comes up: the stake plus winnings, or 0. */
 export function payout(key, stake, n) {
   const b = BETS.get(key);
-  if (!b || !b.nums.includes(n)) return 0;
-  return stake + stake * b.pays;
+  const big = typeof stake === "bigint";
+  if (!b || !b.nums.includes(n)) return big ? 0n : 0;
+  return stake + stake * (big ? BigInt(b.pays) : b.pays);
 }
 
 /** Settles one player's bets: [{ key, stake }] -> { staked, back, net, wins }. */
 export function settle(bets, n) {
-  let staked = 0, back = 0, wins = 0;
+  const zero = typeof bets[0]?.stake === "bigint" ? 0n : 0;
+  let staked = zero, back = zero, wins = 0;
   for (const { key, stake } of bets) {
     staked += stake;
     const p = payout(key, stake, n);

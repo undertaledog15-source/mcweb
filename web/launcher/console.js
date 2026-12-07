@@ -214,6 +214,7 @@ void main() {
       cv.cxPooled = true;
       pool.push(cv);
     }
+    cv.cxResume?.();
     cv.cxClaim = true;
     setTimeout(() => { cv.cxClaim = false; });
     return cv;
@@ -254,9 +255,14 @@ void main() {
     const born = performance.now();
     const step = (now) => {
       if (cv.isConnected) seen = true;
-      // (kept for the next backdrop: it checks each frame, so a reused one draws a fresh frame the
-      // moment it's back on the page rather than showing an old one for a moment)
-      else if (cv.cxPooled) { requestAnimationFrame(step); return; }
+      else if (cv.cxPooled) {
+        // A detached canvas only needs another frame once the pool gives it out again.
+        cv.cxResume = () => {
+          cv.cxResume = null;
+          requestAnimationFrame(step);
+        };
+        return;
+      }
       else if (seen || now - born > 5000) return; // (taken off the page, or never put on it: stop)
       const k = html.dataset.theme;
       if (k !== was) { was = k; drewStill = false; }
@@ -291,54 +297,61 @@ void main() {
   // from smooth to about 13 frames a second. Off the home it rests where it is (held, not reset)
   // and carries on from there when the home is back.
   const bgResting = () => { const c = document.documentElement.classList; return c.contains("lx-cx") && !c.contains("lx-cx-home"); };
-  let beatSlot = -1, beatScan = 0, restedAt = null;
-  function beat(now) {
-    requestAnimationFrame(beat);
-    const slot = Math.floor(now / BEAT());
-    if (slot === beatSlot) return;
-    beatSlot = slot;
-    const t = document.timeline.currentTime;
+  let beatSlot = -1, beatFrame = 0, restedAt = null;
+  function scheduleBeat() {
+    if (!beatFrame && bgHeld.size && !bgResting()) beatFrame = requestAnimationFrame(beat);
+  }
+  function holdBackground(animation) {
+    if (bgHeld.has(animation) || !(animation instanceof CSSAnimation) || animation.currentTime == null) return;
+    const timing = animation.effect?.getTiming();
+    if (!timing || (timing.iterations !== Infinity && timing.duration < 10000)) return;
+    if (animation.playState !== "running" || !animation.effect.target?.closest?.(BG_PARTS)) return;
+    const now = document.timeline.currentTime;
+    if (bgResting()) restedAt ??= now;
+    bgHeld.set(animation, (restedAt ?? now) - animation.currentTime / (animation.playbackRate || 1));
+    animation.pause();
+    scheduleBeat();
+  }
+  function updateBackdrop() {
+    for (const animation of bgHeld.keys()) {
+      if (animation.playState === "idle" || !animation.effect?.target?.isConnected) bgHeld.delete(animation);
+    }
     if (bgResting()) {
-      // (the held animations wait; ones that turn up meanwhile are held too, on the next look)
-      if (restedAt == null) restedAt = t;
-      // (getAnimations makes the browser work out the whole page's styles first: on a Chromebook's
-      // Social that was a stall every quarter second, so a resting backdrop is looked at less often)
-      if (now - beatScan > 1500) {
-        beatScan = now;
-        for (const a of document.getAnimations()) {
-          if (bgHeld.has(a) || a.playState !== "running" || a.pending || a.currentTime == null || !(a instanceof CSSAnimation)) continue;
-          const tm = a.effect?.getTiming?.(), el = a.effect?.target;
-          if (!tm || !el?.closest?.(BG_PARTS) || !(tm.iterations === Infinity || tm.duration >= 10000)) continue;
-          bgHeld.set(a, t - a.currentTime / (a.playbackRate || 1));
-          a.pause();
-        }
-      }
+      restedAt ??= document.timeline.currentTime;
       return;
     }
     if (restedAt != null) {
-      // (back home: everything carries on from where it rested, not jumped ahead by the time away)
-      const away = t - restedAt;
+      const away = document.timeline.currentTime - restedAt;
+      for (const [animation, zero] of bgHeld) bgHeld.set(animation, zero + away);
       restedAt = null;
-      for (const [a, zero] of bgHeld) bgHeld.set(a, zero + away);
     }
-    // (a new backdrop, theme or page brings new animations: look for them a few times a second)
-    if (now - beatScan > 250) {
-      beatScan = now;
-      for (const a of document.getAnimations()) {
-        if (bgHeld.has(a) || a.playState !== "running" || a.pending || a.currentTime == null || !(a instanceof CSSAnimation)) continue;
-        const tm = a.effect?.getTiming?.(), el = a.effect?.target;
-        if (!tm || !el?.closest?.(BG_PARTS) || !(tm.iterations === Infinity || tm.duration >= 10000)) continue;
-        bgHeld.set(a, t - a.currentTime / (a.playbackRate || 1));
-        a.pause();
+    scheduleBeat();
+  }
+  // Discover animations when they start. Scanning the entire document on a
+  // timer forced style calculations even on static settings and chat pages.
+  document.addEventListener("animationstart", (event) => {
+    if (!event.target.closest?.(BG_PARTS)) return;
+    for (const animation of event.target.getAnimations()) holdBackground(animation);
+  }, true);
+  document.addEventListener("animationcancel", () => {
+    if (bgHeld.size && bgResting()) updateBackdrop();
+  }, true);
+  new MutationObserver(updateBackdrop).observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+  function beat(now) {
+    beatFrame = 0;
+    if (bgResting()) return;
+    const slot = Math.floor(now / BEAT());
+    if (slot !== beatSlot) {
+      beatSlot = slot;
+      const t = document.timeline.currentTime;
+      for (const [animation, zero] of bgHeld) {
+        if (animation.playState === "idle" || !animation.effect?.target?.isConnected) bgHeld.delete(animation);
+        else animation.currentTime = (t - zero) * (animation.playbackRate || 1);
       }
     }
-    for (const [a, zero] of bgHeld) {
-      // (gone: its element left the page, or the theme / Background motion setting replaced it)
-      if (a.playState === "idle" || !a.effect?.target?.isConnected) { bgHeld.delete(a); continue; }
-      a.currentTime = (t - zero) * (a.playbackRate || 1);
-    }
+    scheduleBeat();
   }
-  requestAnimationFrame(beat);
+  for (const animation of document.getAnimations()) holdBackground(animation);
   // Starfield and Nebula skies, drawn by the graphics chip like Aurora (one canvas, a program per
   // theme, built the first time that theme shows). The canvas sits under the rest of the home
   // backdrop, so CSS pieces on top (Nebula's bright stars, Starfield's shooting star) still show.
@@ -751,6 +764,7 @@ void main() {
   const clock = () => h("time.cx-clock", { text: timeText() });
   const timeText = () => new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   setInterval(() => {
+    if (document.hidden || !on()) return;
     const clocks = document.querySelectorAll(".cx-clock");
     if (!clocks.length) return;
     const now = timeText();
@@ -768,7 +782,7 @@ void main() {
   // (a played-time line that keeps itself current: console.js's minute tick below, so the home isn't
   // rebuilt every minute just to move "5m ago" on)
   const agoLine = (sel, e) => { const el = h(sel, { text: playedLine(e), "data-cx-ago": "" }); el.cxAgo = () => playedLine(e); return el; };
-  setInterval(() => { for (const el of document.querySelectorAll("[data-cx-ago]")) { const t = el.cxAgo?.(); if (t && t !== el.textContent) el.textContent = t; } }, 30_000);
+  setInterval(() => { if (document.hidden || !on()) return; for (const el of document.querySelectorAll("[data-cx-ago]")) { const t = el.cxAgo?.(); if (t && t !== el.textContent) el.textContent = t; } }, 30_000);
   const playedLine = (e) => (e.time ? (e.time.ms > 0 ? `${L.hours(e.time.ms)} played · last played ${core.ago(e.time.last)}` : `Last played ${core.ago(e.time.last)}`) + (!e.grp && e.time.activity ? ` · last time: ${e.time.activity}` : "") : "Not played yet");
 
 
@@ -1431,21 +1445,35 @@ void main() {
     const title = h("h1.cx-grid-title");
     const count = h("span.cx-count");
     // (sorted by everyone's time: that time under each tile; otherwise your own)
-    const siteMs = (e) => { const s = L.siteHours() || {}, week = L.libSortKey() === "week"; return idsOf(e).reduce((n, id) => n + ((week ? s[id]?.week : s[id]?.ms) || 0), 0); };
-    const sub = (e) => ["site", "week"].includes(L.libSortKey()) ? (siteMs(e) >= 60_000 ? `${L.hours(siteMs(e))} by everyone` : "Not played yet")
-      : e.time?.ms > 0 ? L.hours(e.time.ms) : e.picked && L.installed.get(e.picked.id) === false ? (L.resumable?.(e.picked.id) ? L.installNote(e.picked) : "Not installed") : e.grp ? L.groupCount(e.grp) : "";
+    const sort = L.libSortKey();
+    const ordered = sort === "az" ? az : L.libSorted(az, idsOf, sort);
+    const site = sort === "site" || sort === "week" ? L.siteHours() || {} : null;
+    const sub = (e) => {
+      if (site) {
+        const ms = idsOf(e).reduce((n, id) => n + ((sort === "week" ? site[id]?.week : site[id]?.ms) || 0), 0);
+        return ms >= 60_000 ? L.hours(ms) + " by everyone" : "Not played yet";
+      }
+      if (e.time?.ms > 0) return L.hours(e.time.ms);
+      if (e.picked && L.installed.get(e.picked.id) === false) return L.resumable?.(e.picked.id) ? L.installNote(e.picked) : "Not installed";
+      return e.grp ? L.groupCount(e.grp) : "";
+    };
     let painted = false, previous = [], previousEmpty = "";
     const paint = () => {
       const q = gridQuery.trim().toLowerCase();
-      const base = gridFilter === "hidden" ? hidden : gridFilter === "recent" ? recent : L.libSorted(az, idsOf);
-      const shown = base.filter(test[gridFilter]).filter((e) => !q || e.title.toLowerCase().includes(q) || (e.grp && L.groupGames(e.grp).some((g) => g.name.toLowerCase().includes(q))));
+      const base = gridFilter === "hidden" ? hidden : gridFilter === "recent" ? recent : ordered;
+      const shown = base.filter(test[gridFilter]).filter((e) => !q || e.title.toLowerCase().includes(q) || (e.grp && L.groupGames(e.grp).some((g) => g.name.toLowerCase().includes(q) || e.grp.labels?.[g.id]?.toLowerCase().includes(q))));
       const rows = shown.map((e) => [e, sub(e)]);
       const empty = shown.length ? "" : q ? `Nothing matches "${gridQuery.trim()}".` : gridFilter === "recent" ? "Nothing played yet." : gridFilter === "install" ? "Everything's installed." : "Nothing here yet.";
       if (empty !== previousEmpty || rows.length !== previous.length ||
           rows.some(([e, label], i) => e !== previous[i][0] || label !== previous[i][1])) {
         box.replaceChildren(...rows.map(([e, label], n) => h("a.cx-gtile", { href: e.page, "aria-label": e.title, style: `--n: ${Math.min(n, 24)}`, onclick: (ev) => gridPick(e, ev) }, square(e), h("span.cx-gtile-name", { text: e.title }),
           h("span.cx-gtile-sub", { text: label }))));
-        if (empty) box.append(h("div.cx-empty", { text: empty }));
+        if (empty) box.append(h("div.cx-empty", { role: "status" }, h("span", { text: empty }),
+          q ? h("button.cx-sort", { type: "button", text: "Clear search", onclick: () => {
+            search.value = gridQuery = "";
+            paint();
+            search.focus();
+          } }) : null));
         previous = rows;
         previousEmpty = empty;
         // Fresh tiles get the filter animation. Equivalent results keep their nodes.

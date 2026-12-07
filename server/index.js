@@ -29,7 +29,6 @@ import { serverRoutes } from "./servers.js";
 import { skinForUuid, skinPng, skinRoutes } from "./skins.js";
 import { statRoutes } from "./stats.js";
 import { streamingRoutes } from "./streaming.js";
-import { intelligenceRoutes } from "./intelligence.js";
 import { presence, socialRoutes } from "./social.js";
 import { timeRoutes } from "./times.js";
 import { turnRoutes } from "./turn.js";
@@ -42,7 +41,7 @@ import { wispSocket } from "./wisp.js";
 import { robloxBeat, robloxPassRoutes } from "./roblox-pass.js";
 
 const PUBLIC = { ...authRoutes, ...publicFeatureRoutes, ...publicInviteRoutes, ...publicStatusRoutes, ...publicHostingRoutes };
-const PRIVATE = { ...balatroModRoutes, ...yargSongRoutes, ...sessionRoutes, ...gameRoutes, ...patchNoteRoutes, ...skinRoutes, ...socialRoutes, ...serverRoutes, ...searchRoutes, ...statRoutes, ...timeRoutes, ...voiceRoutes, ...turnRoutes, ...adminRoutes, ...nametagRoutes, ...embedRoutes, ...feedbackRoutes, ...mcRoutes, ...hzRoutes, ...sequelRoutes, ...streamingRoutes, ...intelligenceRoutes, ...featureRoutes, ...inviteRoutes, ...noticeRoutes, ...adminXRoutes, ...testRoutes, ...hostingRoutes, ...huntRoutes, ...jackboxRoutes, ...casinoRoutes, ...robloxPassRoutes };
+const PRIVATE = { ...balatroModRoutes, ...yargSongRoutes, ...sessionRoutes, ...gameRoutes, ...patchNoteRoutes, ...skinRoutes, ...socialRoutes, ...serverRoutes, ...searchRoutes, ...statRoutes, ...timeRoutes, ...voiceRoutes, ...turnRoutes, ...adminRoutes, ...nametagRoutes, ...embedRoutes, ...feedbackRoutes, ...mcRoutes, ...hzRoutes, ...sequelRoutes, ...streamingRoutes, ...featureRoutes, ...inviteRoutes, ...noticeRoutes, ...adminXRoutes, ...testRoutes, ...hostingRoutes, ...huntRoutes, ...jackboxRoutes, ...casinoRoutes, ...robloxPassRoutes };
 const WHILE_SUSPENDED = new Set(["logout", "boot"]);
 
 const hub = (env) => env.RT.get(env.RT.idFromName("hub"));

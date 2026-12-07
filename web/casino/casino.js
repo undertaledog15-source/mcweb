@@ -24,7 +24,7 @@
     return e;
   };
   const h = C.h;
-  C.fmt = (n) => Math.round(n).toLocaleString("en-US");
+  C.fmt = (n) => (typeof n === "bigint" || typeof n === "string" && /^-?\d+$/.test(n) ? BigInt(n) : Math.round(n)).toLocaleString("en-US");
   C.short = (n) => (n >= 1e6 ? `${+(n / 1e6).toFixed(1)}M` : n >= 1e4 ? `${+(n / 1e3).toFixed(1)}K` : C.fmt(n));
   const RANKS = "23456789TJQKA", SUITS = "cdhs";
   C.cardName = (c) => RANKS[c >> 2] + SUITS[c & 3];
@@ -72,15 +72,22 @@
   const DENOMS = [50000, 10000, 5000, 1000, 500, 100, 50, 10];
   C.denoms = DENOMS;
   C.chip = (v, opts = {}) => h((opts.button ? "button" : "div") + ".cs-chip.k" + v + (opts.sm ? ".sm" : ""), opts.button ? { type: "button", title: C.fmt(v), onclick: opts.onclick } : null, h("span", { text: v >= 1000 ? v / 1000 + "K" : v }));
+  // Keep very large bets inside the chip marker. The full amount stays available on hover.
+  C.amountLabel = (amount, style) => {
+    const full = C.fmt(amount);
+    const digits = String(amount);
+    const text = digits.length > 10 ? digits[0] + "." + digits.slice(1, 4) + "e+" + (digits.length - 1) : full;
+    return h("span.cs-pill", { style, text, title: full, "aria-label": full });
+  };
   /** A little stack of chips worth `amount`, with the number under it. */
   C.stack = (amount) => {
     const list = [];
-    let left = amount;
+    let left = Number(amount);
     for (const d of DENOMS) { while (left >= d && list.length < 60) { list.push(d); left -= d; } }
     const shown = list.length > 8 ? [...list.slice(0, 4), ...list.slice(-4)] : list;
     const box = h("div.cs-stack", { style: `--chip-w:34px;--h:${(shown.length - 1) * 5}px` });
     shown.slice().reverse().forEach((v, i) => { const c = C.chip(v); c.style.setProperty("--b", (shown.length - 1 - i) * 5 + "px"); c.style.setProperty("--cw2", "34px"); box.append(c); });
-    return h("div", { style: "display:grid;justify-items:center;gap:3px" }, box, h("span.cs-pill", null, C.fmt(amount)));
+    return h("div", { style: "display:grid;justify-items:center;gap:3px" }, box, C.amountLabel(amount));
   };
   /** A row of chip buttons; picks one denomination. */
   C.rack = (values, onPick) => {
@@ -126,16 +133,17 @@
     const body = h("div.cs-lb"), tabs = h("div.cs-tabs");
     let by = "net";
     let generation = 0;
-    const box = h("div", null, tabs, body);
+    const modes = h("div.cs-tabs", { role: "group", "aria-label": "Leaderboard mode" });
+    const box = h("div", null, modes, tabs, body);
     const load = async () => {
       const request = ++generation;
-      const metric = by;
-      body.replaceChildren(h("div.none", { text: "Loading…" }));
+      const metric = by, boardUnlimited = unlimited;
+      body.replaceChildren(h("div.none", { role: "status", text: "Loading…" }));
       const entries = [];
       const page = async (button) => {
         if (button) button.disabled = true;
         try {
-          const d = await core.api("casino_board", { game, by: metric, offset: entries.length, unlimited });
+          const d = await core.api("casino_board", { game, by: metric, offset: entries.length, unlimited: boardUnlimited });
           if (request !== generation) return;
           entries.push(...d.top);
           const mine = core.boot?.me?.name;
@@ -143,10 +151,10 @@
             h("span.rk", { text: r.rank }), h("b", { text: S.shownEl ? S.shownEl(r.name) : r.name }),
             h("span", null, C.fmt(r.score), core.boot?.me?.id === 1 && metric !== "chips" ? h("button.cs-btn", {
               type: "button", text: "Remove", "aria-label": `Remove ${r.name}'s ${game} results`, onclick: async (event) => {
-                if (!confirm(`Remove ${r.name}'s results from all ${unlimited ? "Unlimited " : ""}${game} score boards?`)) return;
+                if (!confirm(`Remove ${r.name}'s results from all ${boardUnlimited ? "Unlimited" : "Regular"} ${game} leaderboards?`)) return;
                 const button = event.currentTarget;
                 button.disabled = true;
-                try { await core.api("casino_remove_score", { game, name: r.name, unlimited }); await load(); }
+                try { await core.api("casino_remove_score", { game, name: r.name, unlimited: boardUnlimited }); if (request === generation) await load(); }
                 catch (e) { C.toast(e.message, "bad"); button.disabled = false; }
               },
             }) : null)));
@@ -159,12 +167,30 @@
         } catch (e) {
           if (request !== generation) return;
           if (button) { button.disabled = false; C.toast(e.message, "bad"); }
-          else body.replaceChildren(h("div.none", { text: e.message }));
+          else body.replaceChildren(h("div.none", { role: "alert" }, e.message, " ", h("button.cs-btn", { type: "button", text: "Try again", onclick: load })));
         }
       };
       await page();
     };
-    const draw = () => tabs.replaceChildren(...BOARD_TABS.filter(([key]) => !unlimited || key !== "chips").map(([k, l]) => h("button" + (k === by ? ".on" : ""), { type: "button", text: l, onclick: () => { by = k; draw(); load(); } })));
+    function draw() {
+      const tab = (label, active, choose) => h(active ? "button.on" : "button", {
+        type: "button", text: label, "aria-pressed": String(active),
+        onclick: (event) => {
+          if (active) return;
+          const group = event.currentTarget.parentElement;
+          choose();
+          draw();
+          group.querySelector(".on").focus({ preventScroll: true });
+          load();
+        },
+      });
+      modes.replaceChildren(...[false, true].map((mode) => tab(mode ? "Unlimited" : "Regular", mode === unlimited, () => {
+        unlimited = mode;
+        if (mode && by === "chips") by = "net";
+      })));
+      tabs.replaceChildren(...BOARD_TABS.filter(([key]) => !unlimited || key !== "chips")
+        .map(([key, label]) => tab(label, key === by, () => { by = key; })));
+    }
     draw(); load();
     box.refresh = load;
     return box;
@@ -185,10 +211,10 @@
     document.body.classList.add("cs-body");
     const walletNum = h("span", { text: "…" }), walletSub = h("small");
     const wallet = h("div.cs-wallet", { title: "Free chips. They can't be bought, cashed out or sent to anyone." }, C.chip(100, { sm: true }), walletNum, walletSub);
-    const backBtn = h("a.cs-back", { href: "/", title: "Back to the launcher", text: "‹" });
+    const backBtn = h("a.cs-back", { href: "/", "aria-label": "Back to the launcher", title: "Back to the launcher", text: "‹" });
     const title = h("span.cs-title", { text: unlimited ? `${cfg.title} · Unlimited` : cfg.title }), sub = h("span.cs-sub");
     const tablesBtn = h("button.cs-btn", { type: "button", text: "Tables", hidden: true });
-    const boardBtn = h("button.cs-btn", { type: "button", text: "Leaderboards" });
+    const boardBtn = h("button.cs-btn", { type: "button", text: "Leaderboards", "aria-controls": "casino-boards", "aria-expanded": "false" });
     const bar = h("div.cs-bar", null, backBtn, h("div", null, title, h("br"), sub), h("span.cs-grow"), tablesBtn, boardBtn, wallet);
     if (unlimited) bar.append(h("button.cs-btn", { type: "button", text: "Regular casino", onclick: () => switchMode(false) }));
     else {
@@ -205,7 +231,7 @@
     }
     const lobby = h("div.cs-lobby");
     const main = h("div.cs-main", { hidden: true });
-    const drawer = h("div.cs-drawer");
+    const drawer = h("aside.cs-drawer", { id: "casino-boards", inert: true, "aria-label": "Leaderboards" });
     document.body.append(bar, lobby, main, drawer);
     ui.mount(null, { mode: "overlay" });
 
@@ -231,13 +257,32 @@
     clearInterval(tick); tick = setInterval(() => { if (w?.next) paintWallet(); }, 1000);
 
     // leaderboards drawer
-    let board = null;
-    const closeDrawer = () => drawer.classList.remove("open");
+    const closeDrawer = (restoreFocus = true) => {
+      if (drawer.inert) return;
+      drawer.classList.remove("open");
+      drawer.inert = true;
+      boardBtn.setAttribute("aria-expanded", "false");
+      if (restoreFocus) boardBtn.focus({ preventScroll: true });
+    };
     boardBtn.onclick = () => {
-      if (drawer.classList.toggle("open")) {
-        board = C.leaderboard(game, unlimited);
-        drawer.replaceChildren(h("h3", null, "Leaderboards", h("button.cs-btn", { type: "button", text: "Close", onclick: closeDrawer })), board,
-          h("p.cs-note", { text: "Chips are free and can't be bought, sold or sent to anyone." }));
+      if (!drawer.inert) return closeDrawer();
+      const close = h("button.cs-btn", { type: "button", text: "Close", onclick: () => closeDrawer() });
+      drawer.replaceChildren(h("h3", null, "Leaderboards", close), C.leaderboard(game, unlimited),
+        h("p.cs-note", { text: "Chips are free and can't be bought, sold or sent to anyone." }));
+      drawer.inert = false;
+      drawer.classList.add("open");
+      boardBtn.setAttribute("aria-expanded", "true");
+      close.focus({ preventScroll: true });
+    };
+    drawer.onkeydown = (event) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        closeDrawer();
+      }
+    };
+    drawer.onfocusout = (event) => {
+      if (event.relatedTarget && event.relatedTarget !== boardBtn && !drawer.contains(event.relatedTarget)) {
+        closeDrawer(false);
       }
     };
 
@@ -246,8 +291,11 @@
     const KEEP = "casino-table:" + (unlimited ? "unlimited:" : "") + game;
     const showLobby = () => {
       want = null; current = null;
+      clearInterval(beat);
+      lobbyBoard?.refresh();
       try { sessionStorage.removeItem(KEEP); } catch { /* private mode */ }
       try { ws?.close(1000); } catch { /* closed */ }
+      ws = null;
       gameUi?.destroy?.(); gameUi = null;
       main.hidden = true; main.replaceChildren(); lobby.hidden = false; tablesBtn.hidden = true; sub.textContent = "";
       refreshLobby();
@@ -265,8 +313,9 @@
       if (!want) return;
       const sock = ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/casino-ws?game=${game}&n=${want}`);
       let opened = false;
-      sock.onopen = () => { opened = true; tries = 0; gameUi?.status?.(""); clearInterval(beat); beat = setInterval(() => { if (sock.readyState === 1) sock.send('{"type":"HEARTBEAT"}'); }, 25000); };
+      sock.onopen = () => { if (sock !== ws) return sock.close(); opened = true; tries = 0; gameUi?.status?.(""); clearInterval(beat); beat = setInterval(() => { if (sock.readyState === 1) sock.send('{"type":"HEARTBEAT"}'); }, 25000); };
       sock.onmessage = (e) => {
+        if (sock !== ws) return;
         let m; try { m = JSON.parse(e.data); } catch { return; }
         if (m.type === "PONG") return;
         if (m.t === "state") { if (m.serverNow) C.skew = m.serverNow - Date.now(); gameUi?.render(m); }
@@ -275,11 +324,11 @@
         else if (m.t === "ach") for (const a of m.list) C.toast(a.name, "ach", a.descr);
       };
       sock.onclose = () => {
-        clearInterval(beat);
         if (sock !== ws || !want) return;
+        clearInterval(beat);
         if (!opened && ++tries >= 4) { C.toast("Couldn't open that table. Try again in a moment.", "bad"); showLobby(); return; }
         gameUi?.status?.("Reconnecting…");
-        setTimeout(connect, Math.min(8000, 700 * 2 ** Math.min(tries, 4)));
+        setTimeout(() => { if (sock === ws) connect(); }, Math.min(8000, 700 * 2 ** Math.min(tries, 4)));
       };
     };
     addEventListener("pagehide", () => { want = null; try { ws?.close(1000); } catch { /* gone */ } });
@@ -292,6 +341,7 @@
       if (lobby.hidden) return;
       let data;
       try { data = await core.api("casino_tables", { game, unlimited }); } catch (e) { C.toast(e.message, "bad"); lobbyTimer = setTimeout(refreshLobby, 8000); return; }
+      if (lobby.hidden) return;
       w = data.wallet; paintWallet();
       const cards = data.tables.map((t) => h("div.cs-tcard", null, h("div.felt"), h("div.cs-grow", null, h("b", { text: t.name }), h("div.cs-sub", { text: cfg.describe(t) }),
         h("div.cs-sub", { text: t.seated == null ? "" : t.seated ? `${t.seated} seated` : "Empty" })),

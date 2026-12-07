@@ -187,7 +187,7 @@
       ready = direct || e.data === "active";
       keyboardBusy = !ready;
       if (ready) {
-        const events = pendingKeys ?? [...new Set(keys.values())].map(code => ({ t: "key", code, down: true }));
+        const events = pendingKeys ?? [...new Set(keys.values())].map(code => ({ t: "key", code, down: true, v: 3 }));
         for (const event of events) send(event);
       }
       pendingKeys = ready ? [] : null;

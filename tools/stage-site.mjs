@@ -349,7 +349,8 @@ export function versionRefs(html, page, published, build) {
   const dir = page.includes("/") ? page.slice(0, page.lastIndexOf("/") + 1) : "";
   return html.replace(TAG_REF, (tag, name) => {
     if (/\stype=["']?module/i.test(tag)) return tag;
-    if (name.toLowerCase() === "link" && !/\srel=["']?stylesheet/i.test(tag)) return tag;
+    if (name.toLowerCase() === "link" && !/\srel=["']?stylesheet/i.test(tag) &&
+        !(/\srel=["']?preload/i.test(tag) && /\sas=["']?style/i.test(tag))) return tag;
     return tag.replace(/(\s(?:src|href)=")([^"]+)(")/i, (m, before, ref, after) => {
       if (/^[a-z][a-z0-9+.-]*:|^\/\/|[?#]/i.test(ref)) return m;
       const path = ref.startsWith("/") ? ref.slice(1) : posix.normalize(dir + ref);

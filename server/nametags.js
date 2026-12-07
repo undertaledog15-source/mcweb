@@ -36,11 +36,6 @@ export const parseTags = (v) => {
   try { const t = JSON.parse(v || "[]"); return Array.isArray(t) ? t : []; } catch { return []; }
 };
 
-export function hasDonorTag(tags, assignedIds) {
-  return !!tags?.some((tag) => typeof tag?.text === "string" && tag.text.trim().toLowerCase() === "donor"
-    && assignedIds?.includes(tag.id));
-}
-
 /** Boot's step: who wears which tag, by name. */
 export const nametagWhoStep = (db) => db.prepare("SELECT n.tag_id AS t, u.name FROM name_tags n JOIN users u ON u.id = n.user_id ORDER BY n.rowid");
 /** site.nametags from the settings row and that step's rows. */

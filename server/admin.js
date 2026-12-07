@@ -1,4 +1,3 @@
-import { DONATIONS_VENMO_KEY, saveDonationsVenmo } from "./donations.js";
 // Website administration. The head admin is users.id 1 (never matched by
 // name) and holds every permission. Other admins hold only what the head admin
 // granted them. Nobody can act on the head admin, and only the head admin can
@@ -357,18 +356,13 @@ const routes = {
     const gameBanners = Object.fromEntries(perGame.results.map((r) => [r.k.slice(7), r.v]));
     // (only for those who can change it: players never get the song folder's link)
     const songsFolder = perms === null || perms.includes("site_settings") ? (await setting(c.db, "yarg_songs_folder")) || "" : "";
-    const donationsVenmo = perms === null ? (await setting(c.db, DONATIONS_VENMO_KEY)) || "" : "";
-    return json({ songsFolder, donationsVenmo, banner: banner || "", gameBanners, downloads: downloads || "", backups: backups || "", update: update || "", phraseSet: !!phrase, gifKeys: perms === null || perms.includes("site_settings") ? { klipy: klipy || "", giphy: giphy || "" } : { klipy: "", giphy: "" } });
+    return json({ songsFolder, banner: banner || "", gameBanners, downloads: downloads || "", backups: backups || "", update: update || "", phraseSet: !!phrase, gifKeys: perms === null || perms.includes("site_settings") ? { klipy: klipy || "", giphy: giphy || "" } : { klipy: "", giphy: "" } });
   },
 
   async settings_save(c, body) {
     // Both links go to the site's own Google Drive files.
     const DRIVE = /^https:\/\/drive\.google\.com\/[A-Za-z0-9_\-./?=&%#]+$/;
     const HTTPS = /^https:\/\/[^\s]+$/;
-    if ("donationsVenmo" in body) {
-      const deny = await saveDonationsVenmo(c, body.donationsVenmo);
-      if (deny) return deny;
-    }
     if ("downloads" in body) {
       const deny = await needs("site_settings")(c);
       if (deny) return deny;

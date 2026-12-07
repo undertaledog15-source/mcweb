@@ -172,6 +172,45 @@
   const forgetBoot = () => { try { localStorage.removeItem(BOOT_CACHE_KEY); } catch {} };
   core.forgetBoot = forgetBoot;
 
+  // Game frames delegate the keystroke here so only the top-level tab navigates.
+  core.quickLinkURL = (value) => {
+    try {
+      const url = new URL(value);
+      if (["http:", "https:"].includes(url.protocol) && !url.username && !url.password && url.href.length <= 2048) return url.href;
+    } catch {}
+    return "";
+  };
+  core.quickRedirect = (event) => {
+    if (!event.isTrusted || !event.shiftKey || event.ctrlKey || event.altKey || event.metaKey || event.isComposing || S.binding) return;
+    if (event.code !== "Backslash" && event.code !== "IntlBackslash" && event.key !== "|") return;
+    const url = core.quickLinkURL(core.boot?.prefs?.quickLink);
+    if (!url) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (!event.repeat) location.assign(url);
+  };
+  addEventListener("keydown", core.quickRedirect, true);
+
+  // Keep running games in sync when the shortcut is edited in another tab.
+  core.saveQuickLink = async (quickLink) => {
+    const account = core.boot.me.id;
+    const { prefs } = await api("prefs", { prefs: { quickLink } });
+    if (prefs.quickLink !== quickLink || core.boot?.me?.id !== account) throw new Error("Could not save the shortcut. Try again.");
+    core.boot.prefs.quickLink = quickLink;
+    const cached = cachedBoot();
+    if (!cached) return;
+    const boot = JSON.parse(cached.text);
+    if (boot.me.id !== account) return;
+    boot.prefs.quickLink = quickLink;
+    keepBoot(JSON.stringify(boot));
+  };
+  addEventListener("storage", (event) => {
+    if (event.key !== BOOT_CACHE_KEY || !core.boot) return;
+    const cached = cachedBoot();
+    const boot = cached && JSON.parse(cached.text);
+    core.boot.prefs.quickLink = boot?.me.id === core.boot.me.id ? boot.prefs?.quickLink || "" : "";
+  });
+
   const inCall = () => { const v = S.voice; return !!(v && (v.room || v.joining || v.reconnecting)); };
   function signedOut(reason) {
     forgetBoot();
@@ -353,11 +392,19 @@
   const PREF_DEFAULTS = { theme: "dark", palette: "deepblue", accent: "#4b7bff", bgMotion: true, layout: "classic", hotkey: "KeyP", afk: 5, sounds: true, desktop: false, dmToasts: true, mentionsOnly: false, compact: false, ptt: false, pttKey: "KeyV", voiceGate: false, serverOrder: "", tour: "", uiSounds: false, cover: "", pin: "", hidden: "", seenNews: "", bellAt: "", pushOff: "", muted: "", remaps: "", fps: false, speedrun: false, srBest: "" };
   core.pref = (k) => core.boot?.prefs?.[k] ?? PREF_DEFAULTS[k];
   core.setPrefs = async (patch) => {
+    const account = core.boot?.me?.id;
     if (core.boot) core.boot.prefs = { ...core.boot.prefs, ...patch };
     applyTheme();
     emit("prefs", core.boot?.prefs);
     const out = await api("prefs", { prefs: patch });
-    if (core.boot) core.boot.prefs = out.prefs;
+    // A late reply must not overwrite newer edits or another tab's shortcut.
+    if (core.boot && core.boot.me?.id === account) {
+      for (const key of Object.keys(patch)) {
+        if (core.boot.prefs[key] !== patch[key]) continue;
+        if (Object.hasOwn(out.prefs, key)) core.boot.prefs[key] = out.prefs[key];
+        else delete core.boot.prefs[key];
+      }
+    }
   };
   // The last theme shown is remembered in this browser, so the next page
   // starts in it instead of flashing dark until boot comes back.

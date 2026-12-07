@@ -4,17 +4,28 @@ import { randomInt, shuffledDeck } from "./cards.js";
 import { awardPots, bestScore, buildPots, describe } from "./holdem-eval.js";
 
 export const MAX_SEATS = 9;
+const min = (a, b) => a < b ? a : b;
+const zero = (amount) => typeof amount === "bigint" ? 0n : 0;
+
+export function enableExact(t) {
+  for (const key of ["sb", "bb", "currentBet", "minRaise"]) t[key] = BigInt(t[key]);
+  for (const seat of t.seats) {
+    if (seat) for (const key of ["stack", "bet", "total", "startStack"]) seat[key] = BigInt(seat[key]);
+  }
+}
 
 export function newTable(cfg) {
-  return {
+  const t = {
     sb: cfg.sb, bb: cfg.bb, minBuy: cfg.minBuy, maxBuy: cfg.maxBuy,
     seats: Array(MAX_SEATS).fill(null), button: -1, phase: "waiting", board: [], deck: [],
     toAct: null, currentBet: 0, minRaise: cfg.bb, hand: 0, result: null,
   };
+  if (cfg.unlimited) enableExact(t);
+  return t;
 }
 
 export const newSeat = (uid, name, stack) => ({
-  uid, name, stack, bet: 0, total: 0, cards: [], folded: true, allIn: false, acted: false, canRaise: true,
+  uid, name, stack, bet: zero(stack), total: zero(stack), cards: [], folded: true, allIn: false, acted: false, canRaise: true,
   out: false, away: false, left: false, startStack: stack, inHand: false,
 });
 
@@ -31,9 +42,9 @@ export const dealable = (t) => t.seats.map((s, i) => (s && s.stack > 0 && !s.out
 
 function post(t, i, amount) {
   const s = t.seats[i];
-  const pay = Math.min(amount, s.stack);
+  const pay = min(amount, s.stack);
   s.stack -= pay; s.bet += pay; s.total += pay;
-  if (s.stack === 0) s.allIn = true;
+  if (!s.stack) s.allIn = true;
 }
 
 /** Starts a hand if two or more players can play. Returns false if not. */
@@ -44,7 +55,7 @@ export function startHand(t, rnd = randomInt, deck = null) {
   t.result = null;
   t.board = [];
   t.deck = deck || shuffledDeck(rnd);
-  for (const s of t.seats) if (s) { s.bet = 0; s.total = 0; s.cards = []; s.folded = true; s.allIn = false; s.acted = false; s.canRaise = true; s.inHand = false; s.startStack = s.stack; }
+  for (const s of t.seats) if (s) { s.bet = zero(s.stack); s.total = zero(s.stack); s.cards = []; s.folded = true; s.allIn = false; s.acted = false; s.canRaise = true; s.inHand = false; s.startStack = s.stack; }
   for (const i of players) { const s = t.seats[i]; s.folded = false; s.inHand = true; }
   const eligible = (s) => s.inHand;
   t.button = nextFrom(t, t.button < 0 ? MAX_SEATS - 1 : t.button, eligible);
@@ -53,7 +64,7 @@ export function startHand(t, rnd = randomInt, deck = null) {
   const bb = nextFrom(t, sb, eligible);
   post(t, sb, t.sb);
   post(t, bb, t.bb);
-  t.currentBet = Math.max(t.seats[sb].bet, t.seats[bb].bet);
+  t.currentBet = (t.seats[sb].bet > t.seats[bb].bet ? t.seats[sb].bet : t.seats[bb].bet);
   t.minRaise = t.bb;
   for (let r = 0; r < 2; r++) for (const i of players.slice().sort((a, b) => ((a - t.button + MAX_SEATS - 1) % MAX_SEATS) - ((b - t.button + MAX_SEATS - 1) % MAX_SEATS))) t.seats[i].cards.push(t.deck.pop());
   t.phase = "preflop";
@@ -74,11 +85,11 @@ function bettingOver(t) {
 export function legal(t, seat) {
   const s = t.seats[seat];
   if (!s || t.toAct !== seat) return null;
-  const toCall = Math.min(t.currentBet - s.bet, s.stack);
-  const out = { fold: true, check: t.currentBet === s.bet, call: toCall > 0 ? toCall : 0, raise: null };
+  const toCall = min(t.currentBet - s.bet, s.stack);
+  const out = { fold: true, check: t.currentBet === s.bet, call: toCall > 0 ? toCall : zero(s.stack), raise: null };
   const maxTo = s.bet + s.stack;
   if (s.canRaise && maxTo > t.currentBet) {
-    out.raise = { min: Math.min(t.currentBet + t.minRaise, maxTo), max: maxTo, allInOnly: maxTo < t.currentBet + t.minRaise };
+    out.raise = { min: min(t.currentBet + t.minRaise, maxTo), max: maxTo, allInOnly: maxTo < t.currentBet + t.minRaise };
   }
   return out;
 }
@@ -96,8 +107,14 @@ export function act(t, seat, action, amount, rnd = randomInt) {
     post(t, seat, l.call);
   } else if (action === "raise") {
     if (!l.raise) return { error: "You can't raise here." };
-    amount = Math.floor(Number(amount));
-    if (!Number.isFinite(amount) || amount > l.raise.max) return { error: "You don't have that many chips." };
+    if (typeof t.bb === "bigint") {
+      if (!/^\d+$/.test(String(amount)) || typeof amount === "number" && !Number.isSafeInteger(amount)) return { error: "Enter a whole number of chips." };
+      amount = BigInt(amount);
+    } else {
+      amount = Math.floor(Number(amount));
+      if (!Number.isSafeInteger(amount)) return { error: "Enter a valid chip amount." };
+    }
+    if (amount > l.raise.max) return { error: "You don't have that many chips." };
     if (amount < l.raise.min) return { error: `The smallest raise is to ${l.raise.min.toLocaleString()}.` };
     const increase = amount - t.currentBet;
     post(t, seat, amount - s.bet);
@@ -129,8 +146,8 @@ export function advance(t, rnd = randomInt) {
 
 function nextStreet(t, rnd) {
   for (;;) {
-    for (const s of t.seats) if (s) { s.bet = 0; s.acted = false; s.canRaise = true; }
-    t.currentBet = 0;
+    for (const s of t.seats) if (s) { s.bet = zero(s.stack); s.acted = false; s.canRaise = true; }
+    t.currentBet = zero(t.bb);
     t.minRaise = t.bb;
     if (t.phase === "preflop") { t.deck.pop(); t.board.push(t.deck.pop(), t.deck.pop(), t.deck.pop()); t.phase = "flop"; }
     else if (t.phase === "flop") { t.deck.pop(); t.board.push(t.deck.pop()); t.phase = "turn"; }
@@ -158,14 +175,15 @@ function finish(t, showdown) {
   if (showdown) for (const i of remaining) shown[i] = { cards: t.seats[i].cards.slice(), name: describe(scores[i]), score: scores[i] };
   const rows = inHand(t).map((i) => {
     const s = t.seats[i];
-    s.stack += won[i] || 0;
-    return { seat: i, uid: s.uid, name: s.name, won: won[i] || 0, put: s.total, net: (won[i] || 0) - s.total, showdown: showdown && !s.folded };
+    const payout = won[i] || zero(s.stack);
+    s.stack += payout;
+    return { seat: i, uid: s.uid, name: s.name, won: payout, put: s.total, net: payout - s.total, showdown: showdown && !s.folded };
   });
   t.result = { hand: t.hand, showdown, board: t.board.slice(), pots: detail, rows, shown };
   t.phase = "showdown";
   t.toAct = null;
   t.runout = false;
-  for (const s of t.seats) if (s) { s.bet = 0; }
+  for (const s of t.seats) if (s) { s.bet = zero(s.stack); }
 }
 
 /** Seats leave the table between hands. Returns the seats removed: [{ seat, uid, stack }]. */
@@ -174,7 +192,7 @@ export function clearAfterHand(t) {
   t.seats.forEach((s, i) => {
     if (s && (s.left || s.stack <= 0)) { gone.push({ seat: i, uid: s.uid, stack: s.stack }); t.seats[i] = null; }
   });
-  for (const s of t.seats) if (s) { s.cards = []; s.inHand = false; s.folded = true; s.total = 0; }
+  for (const s of t.seats) if (s) { s.cards = []; s.inHand = false; s.folded = true; s.total = zero(s.stack); }
   t.board = []; t.phase = "waiting"; t.toAct = null;
   return gone;
 }

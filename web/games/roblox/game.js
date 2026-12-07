@@ -14,6 +14,14 @@
 // instead of "null": Roblox's "Press and hold" check sets srcdoc from one, and that threw.
 (() => {
   // This page's folder: /games/roblox/ on the site, /play/ on the Roblox lobby (roblox-lobby/).
+  const social = window.LauncherSocial?.core;
+  if (social && !window.robloxLobby) {
+    social.api("boot").then((boot) => { social.boot = boot; }).catch(() => {});
+    const player = document.getElementById("roblox-frame");
+    player.addEventListener("load", () => {
+      try { player.contentWindow.addEventListener("keydown", social.quickRedirect, true); } catch {}
+    });
+  }
   const OWN = location.pathname.replace(/[^/]*$/, "");
   const PREFIX = OWN + "~/p/";
   const TUNNEL = window.robloxLobby ? "/api/link" : "/api/wisp";

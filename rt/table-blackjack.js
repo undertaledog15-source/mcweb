@@ -74,7 +74,7 @@ export class BlackjackRoom {
     const s = this.t.seats[i];
     s.away = true;
     this.awaySince[uid] = Date.now();
-    if (this.t.phase === "betting" && s.bet === 0) await this.removeSeat(i);
+    if (this.t.phase === "betting" && !s.bet) await this.removeSeat(i);
     else this.speedUp();
     this.push();
     await this.persist();
@@ -118,12 +118,18 @@ export class BlackjackRoom {
       if (me < 0) return err("Take a seat first.");
       if (t.phase !== "betting") return err("Betting is closed.");
       const s = t.seats[me];
-      let want = m.t === "clear" ? 0 : m.t === "rebet" ? this.last[uid] || 0 : Math.floor(Number(m.amount));
-      if (!Number.isSafeInteger(want) || want < 0) return err("That bet isn't valid.");
-      if (want > 0 && (want < this.cfg.min || (this.cfg.max != null && want > this.cfg.max) || want % this.cfg.step !== 0)) {
+      let want = m.t === "clear" ? 0 : m.t === "rebet" ? this.last[uid] || 0 : m.amount;
+      if (this.cfg.unlimited) {
+        if (!/^\d+$/.test(String(want)) || typeof want === "number" && !Number.isSafeInteger(want)) return err("Enter a whole number of chips.");
+        want = BigInt(want);
+      } else {
+        want = Math.floor(Number(want));
+        if (!Number.isSafeInteger(want) || want < 0) return err("That bet isn't valid.");
+      }
+      if (want > 0 && (want < this.cfg.min || (this.cfg.max != null && want > this.cfg.max) || (!this.cfg.unlimited && want % this.cfg.step !== 0))) {
         return err(`Bets here are ${this.cfg.min.toLocaleString()} ${this.cfg.max == null ? "minimum" : `to ${this.cfg.max.toLocaleString()}`}.`);
       }
-      const diff = want - s.bet;
+      const diff = want - (this.cfg.unlimited ? BigInt(s.bet) : s.bet);
       if (diff > 0 && !(await this.host.debit(uid, diff, "bet"))) return err("You don't have enough chips.");
       if (diff < 0) await this.host.credit(uid, -diff, "bet reduced");
       s.bet = want;
@@ -167,7 +173,7 @@ export class BlackjackRoom {
     if (this.deadline === null || now < this.deadline) { if (this.deadline === null) await this.sweepAway(now); return; }
     if (t.phase === "betting") {
       this.deadline = null;
-      for (const s of t.seats) if (s && s.bet === 0) s.idle++;
+      for (const s of t.seats) if (s && !s.bet) s.idle++;
       if (bj.deal(t)) { this.results = null; this.afterPhaseChange(); }
       for (let i = 0; i < t.seats.length; i++) { const s = t.seats[i]; if (s && !s.hands.length && (s.idle >= IDLE_ROUNDS || s.away)) await this.removeSeat(i); }
     } else if (t.phase === "insurance") {

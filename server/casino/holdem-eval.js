@@ -60,19 +60,21 @@ export const describe = (score) => CATEGORY[categoryOf(score)];
  * Returns [{ amount, eligible: [ids] }] in order, main pot first.
  */
 export function buildPots(players) {
-  const levels = [...new Set(players.filter((p) => p.total > 0 && !p.folded).map((p) => p.total))].sort((a, b) => a - b);
+  const levels = [...new Set(players.filter((p) => p.total > 0 && !p.folded).map((p) => p.total))].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
   const pots = [];
-  let prev = 0;
+  const min = (a, b) => a < b ? a : b;
+  const zero = typeof players[0]?.total === "bigint" ? 0n : 0;
+  let prev = zero;
   for (const level of levels) {
-    let amount = 0;
-    for (const p of players) amount += Math.max(0, Math.min(p.total, level) - Math.min(p.total, prev));
+    let amount = zero;
+    for (const p of players) amount += min(p.total, level) - min(p.total, prev);
     const eligible = players.filter((p) => !p.folded && p.total >= level).map((p) => p.id);
     if (amount > 0) pots.push({ amount, eligible });
     prev = level;
   }
   // Chips from folded players above the highest live total (can't happen in a legal hand, but never lose chips).
-  let rest = 0;
-  for (const p of players) rest += Math.max(0, p.total - prev);
+  let rest = zero;
+  for (const p of players) if (p.total > prev) rest += p.total - prev;
   if (rest > 0 && pots.length) pots[pots.length - 1].amount += rest;
   // Merge neighbours with the same eligible players (a folded player's chips don't make a new pot).
   const merged = [];
@@ -97,12 +99,15 @@ export function awardPots(pots, scores, order) {
     if (!live.length) continue;
     const top = Math.max(...live.map((id) => scores[id]));
     const winners = order.filter((id) => live.includes(id) && scores[id] === top);
-    const share = Math.floor(pot.amount / winners.length);
-    let odd = pot.amount - share * winners.length;
+    const big = typeof pot.amount === "bigint";
+    const count = big ? BigInt(winners.length) : winners.length;
+    const share = big ? pot.amount / count : Math.floor(pot.amount / count);
+    const zero = big ? 0n : 0, one = big ? 1n : 1;
+    let odd = pot.amount - share * count;
     for (const id of winners) {
-      const x = share + (odd > 0 ? 1 : 0);
+      const x = share + (odd > 0 ? one : zero);
       if (odd > 0) odd--;
-      won[id] = (won[id] || 0) + x;
+      won[id] = (won[id] || zero) + x;
     }
     detail.push({ amount: pot.amount, winners });
   }

@@ -3814,10 +3814,10 @@ index ee8469e9..bed7306b 100644
 +m_EditorVersionWithRevision: 6000.3.21f1 (c02631ffc030)
 diff --git a/Assets/Plugins/WebGL/yargaudio.jslib b/Assets/Plugins/WebGL/yargaudio.jslib
 new file mode 100644
-index 00000000..ba33c016
+index 00000000..aa20ab70
 --- /dev/null
 +++ b/Assets/Plugins/WebGL/yargaudio.jslib
-@@ -0,0 +1,401 @@
+@@ -0,0 +1,431 @@
 +// Web Audio back end for YARG.Core's audio classes (replaces BASS).
 +// Decoded audio lives in JS memory, never in the wasm heap.
 +var YargAudioLib = {
@@ -3827,6 +3827,7 @@ index 00000000..ba33c016
 +    // Decoding waits in a line: only a few files decode at once, so a small device never holds
 +    // every stem's raw and decoded audio at the same moment (that is what ran it out of memory).
 +    queue: [], running: 0, limit: 2,
++    decodeContexts: {}, decoded: null, decodedBytes: 0,
 +
 +    init: function () {
 +      if (YA.ctx) return;
@@ -3840,6 +3841,7 @@ index 00000000..ba33c016
 +      YA.decodeRate = YA.low ? 32000 : 44100;
 +      var cores = navigator.hardwareConcurrency || 4;
 +      YA.limit = YA.low ? (cores <= 2 ? 1 : 2) : 3;
++      YA.decoded = new Map();
 +      var resume = function () { if (YA.ctx.state !== 'running') YA.ctx.resume(); };
 +      window.addEventListener('pointerdown', resume, true);
 +      window.addEventListener('keydown', resume, true);
@@ -3883,15 +3885,30 @@ index 00000000..ba33c016
 +
 +    // `getBytes` runs only when its turn comes, so a file waiting in line holds no memory.
 +    // kind 3 (a short sound effect) goes last and isn't counted by YA_Pending.
-+    addBuffer: function (getBytes, kind) {
++    addBuffer: function (getBytes, kind, key) {
 +      var id = YA.next++;
 +      kind = kind || 0;
-+      var entry = { buffer: null, failed: false, cancelled: false, started: false, kind: kind, getBytes: getBytes, counted: kind !== 3 };
++      var entry = { buffer: null, failed: false, cancelled: false, started: false, kind: kind, getBytes: getBytes, counted: kind !== 3, key: key };
 +      YA.buffers[id] = entry;
 +      if (entry.counted) YA.pending++;
 +      YA.queue.push({ id: id, entry: entry });
 +      YA.pump();
 +      return id;
++    },
++
++    cacheBuffer: function (key, buffer) {
++      var size = buffer.length * buffer.numberOfChannels * 4;
++      var budget = (YA.low ? 24 : 96) * 1024 * 1024;
++      if (size > budget) return;
++      if (YA.decoded.has(key)) YA.decodedBytes -= YA.decoded.get(key).size;
++      YA.decoded.delete(key);
++      while (YA.decodedBytes + size > budget) {
++        var first = YA.decoded.keys().next().value;
++        YA.decodedBytes -= YA.decoded.get(first).size;
++        YA.decoded.delete(first);
++      }
++      YA.decoded.set(key, { buffer: buffer, size: size });
++      YA.decodedBytes += size;
 +    },
 +
 +    // The song's own stems first, then a menu preview (the newest one: the player has moved on from
@@ -3913,15 +3930,25 @@ index 00000000..ba33c016
 +      entry.started = true;
 +      YA.running++;
 +      var policy = YA.policy(entry.kind);
++      var key = entry.key && JSON.stringify([entry.key, policy.rate, policy.mono]);
++      var cached = key && YA.decoded.get(key);
++      if (cached) {
++        YA.decoded.delete(key);
++        YA.decoded.set(key, cached);
++      }
 +      var getBytes = entry.getBytes;
 +      entry.getBytes = null;
-+      Promise.resolve().then(getBytes).then(function (bytes) {
-+        var off = new OfflineAudioContext(2, 1, policy.rate);
++      var decode = cached ? Promise.resolve(cached.buffer) : Promise.resolve().then(getBytes).then(function (bytes) {
++        if (entry.cancelled) return null;
++        var off = YA.decodeContexts[policy.rate] || (YA.decodeContexts[policy.rate] = new OfflineAudioContext(2, 1, policy.rate));
 +        return new Promise(function (ok, bad) { off.decodeAudioData(bytes, ok, bad); });
 +      }).then(function (buffer) {
++        if (!buffer || entry.cancelled) return null;
 +        return policy.mono ? YA.toMono(buffer) : buffer;
-+      }).then(function (buffer) {
++      });
++      decode.then(function (buffer) {
 +        if (!entry.cancelled) entry.buffer = buffer;
++        if (key && buffer && !cached && !entry.cancelled) YA.cacheBuffer(key, buffer);
 +      }).catch(function (err) {
 +        if (!entry.cancelled) console.error('[yarg audio] decode failed', err);
 +        entry.failed = true;
@@ -3947,11 +3974,14 @@ index 00000000..ba33c016
 +      if (!entry) return;
 +      entry.cancelled = true;
 +      delete YA.buffers[id];
++      if (entry.counted) {
++        YA.pending--;
++        entry.counted = false;
++      }
 +      if (entry.started) return;
 +      for (var i = 0; i < YA.queue.length; i++) {
 +        if (YA.queue[i].id === id) {
 +          YA.queue.splice(i, 1);
-+          if (entry.counted) YA.pending--;
 +          return;
 +        }
 +      }
@@ -4065,7 +4095,7 @@ index 00000000..ba33c016
 +  // The audio file stayed in the browser's song store; only its key came through C#.
 +  YA_DecodeStored: function (keyPtr, kind) {
 +    var key = UTF8ToString(keyPtr);
-+    return YA.addBuffer(function () { return window.yargSongs.read(key); }, kind);
++    return YA.addBuffer(function () { return window.yargSongs.read(key); }, kind, key);
 +  },
 +  YA_BufferState: function (id) {
 +    var e = YA.buffers[id];

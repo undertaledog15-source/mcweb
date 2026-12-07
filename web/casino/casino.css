@@ -42,13 +42,14 @@ body.cs-body { --r: calc(14px * var(--sq, 1)); --r-s: calc(9px * var(--sq, 1)); 
 .cs-tabs button { padding: 6px 12px; border-radius: var(--r-s); background: transparent; color: var(--t-text-dim, #8191a3); font-weight: 700; font-size: 13px; }
 .cs-tabs button.on { background: color-mix(in srgb, var(--t-accent, #66c0f4) 24%, transparent); color: var(--t-text, #c9d5e0); }
 .cs-lb { display: grid; gap: 2px; }
-.cs-lb .row { display: grid; grid-template-columns: 28px 1fr auto; gap: 10px; align-items: center; padding: 7px 8px; border-radius: var(--r-s); font-variant-numeric: tabular-nums; }
+.cs-lb .row { display: grid; grid-template-columns: 28px minmax(0, 1fr) fit-content(60%); gap: 10px; align-items: center; padding: 7px 8px; border-radius: var(--r-s); font-variant-numeric: tabular-nums; }
+.cs-lb .row > span:last-child { overflow-wrap: anywhere; text-align: right; }
 .cs-lb .row.me { background: color-mix(in srgb, var(--t-accent, #66c0f4) 16%, transparent); }
 .cs-lb .row .rk { color: var(--t-text-dim, #8191a3); font-weight: 800; text-align: right; }
 .cs-lb .row:nth-child(-n+3) .rk { color: var(--t-podium, #f0b847); }
 .cs-lb .row b { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cs-lb .none { color: var(--t-text-dim, #8191a3); padding: 10px 8px; }
-.cs-drawer { position: fixed; right: 0; top: 0; bottom: 0; width: min(380px, 100vw); background: var(--t-surface, #141b24); z-index: 30; padding: 18px; overflow: auto; transform: translateX(105%); transition: transform .22s ease; box-shadow: -12px 0 40px #0008; }
+.cs-drawer { box-sizing: border-box; overscroll-behavior: contain; position: fixed; right: 0; top: 0; bottom: 0; width: min(380px, 100vw); background: var(--t-surface, #141b24); z-index: 30; padding: 18px; overflow: auto; transform: translateX(105%); transition: transform .22s ease; box-shadow: -12px 0 40px #0008; }
 .cs-drawer.open { transform: none; }
 .cs-drawer h3 { margin: 0 0 12px; display: flex; align-items: center; justify-content: space-between; }
 
@@ -123,6 +124,22 @@ body.cs-body { --r: calc(14px * var(--sq, 1)); --r-s: calc(9px * var(--sq, 1)); 
 @keyframes cs-rise { to { transform: translateY(-34px); opacity: 0; } }
 
 @media (max-width: 900px) { .cs-lobby { grid-template-columns: 1fr; } .cs-felt { margin: 6px 6px 0; border-radius: calc(30px * var(--sq, 1)); } }
+@media (max-width: 700px) {
+  .cs-bar { flex-wrap: wrap; gap: 6px; padding: 8px; }
+  .cs-bar .cs-btn, .cs-tabs button { padding: 8px 10px; font-size: 13px; }
+  .cs-title { font-size: 16px; }
+  .cs-wallet { flex-wrap: wrap; padding: 4px 8px; gap: 4px; }
+  .cs-lobby { grid-template-columns: minmax(0, 1fr); padding: 12px; gap: 14px; }
+  .cs-tcard { padding: 12px; gap: 12px; }
+  .cs-tcard .felt { width: 46px; height: 32px; }
+  .cs-tcard .cs-grow { min-width: 0; overflow-wrap: anywhere; }
+  .cs-drawer { padding: 14px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cs-drawer, .cs-btn { transition: none; }
+  .cs-wallet.bump { animation: none; }
+  .cs-btn:active:not(:disabled) { transform: none; }
+}
 @media (max-height: 700px) { .pc { --cw: 62px; } .cs-actions { min-height: 62px; padding: 8px; } .cs-actions .cs-btn { padding: 9px 16px; } .cs-chip { --chip-w: 46px; } }
 
 /* ---- hold'em board, roulette cloth ---- */

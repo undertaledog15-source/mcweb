@@ -25,6 +25,7 @@ export class HoldemRoom {
     if (!saved) return;
     Object.assign(this, { t: saved.t, deadline: saved.deadline, mode: saved.mode, labels: saved.labels || {}, awaySince: saved.awaySince || {} });
     this.t.maxBuy = this.cfg.maxBuy;
+    if (this.cfg.unlimited) hx.enableExact(this.t);
   }
   async persist() { await this.host.save({ t: this.t, deadline: this.deadline, mode: this.mode, labels: this.labels, awaySince: this.awaySince }); }
   seatOf(uid) { return this.t.seats.findIndex((s) => s && s.uid === uid); }
@@ -41,7 +42,8 @@ export class HoldemRoom {
     const t = this.t;
     const me = this.seatOf(uid);
     const res = t.phase === "showdown" ? t.result : null;
-    const pot = t.seats.reduce((n, s) => n + (s ? s.total : 0), 0);
+    const zero = this.cfg.unlimited ? 0n : 0;
+    const pot = t.seats.reduce((n, s) => n + (s?.total ?? zero), zero);
     return {
       game: "holdem",
       table: { n: this.cfg.n, name: this.cfg.name, sb: t.sb, bb: t.bb, minBuy: t.minBuy, maxBuy: t.maxBuy },
@@ -104,10 +106,16 @@ export class HoldemRoom {
     const t = this.t;
     const err = (text) => reply({ t: "error", text });
     const me = this.seatOf(uid);
+    const parse = (value) => {
+      if (!this.cfg.unlimited) return Math.floor(Number(value));
+      if (!/^\d+$/.test(String(value)) || typeof value === "number" && !Number.isSafeInteger(value)) return null;
+      return BigInt(value);
+    };
+    const valid = (value) => this.cfg.unlimited ? typeof value === "bigint" : Number.isSafeInteger(value);
     if (m.t === "sit") {
       if (me >= 0) return err("You're already seated.");
-      const buy = Math.floor(Number(m.buyin));
-      if (!Number.isSafeInteger(buy) || buy < t.minBuy || (t.maxBuy != null && buy > t.maxBuy)) return err(`The buy-in here is ${t.minBuy.toLocaleString()} ${t.maxBuy == null ? "minimum" : `to ${t.maxBuy.toLocaleString()}`}.`);
+      const buy = parse(m.buyin);
+      if (!valid(buy) || buy < t.minBuy || (t.maxBuy != null && buy > t.maxBuy)) return err(`The buy-in here is ${t.minBuy.toLocaleString()} ${t.maxBuy == null ? "minimum" : `to ${t.maxBuy.toLocaleString()}`}.`);
       const i = Number.isInteger(m.seat) && m.seat >= 0 && m.seat < hx.MAX_SEATS && !t.seats[m.seat] ? m.seat : t.seats.findIndex((s) => !s);
       if (i < 0) return err("This table is full.");
       if (!(await this.host.debit(uid, buy, "buy-in"))) return err("You don't have enough chips for that buy-in.");
@@ -117,8 +125,8 @@ export class HoldemRoom {
       if (me < 0) return;
       const s = t.seats[me];
       if (s.inHand && !s.folded && t.phase !== "showdown") return err("Add chips between hands.");
-      const add = Math.floor(Number(m.amount));
-      if (!Number.isSafeInteger(add) || add <= 0 || !Number.isSafeInteger(s.stack + add)) return err("Enter a positive amount within the supported chip range.");
+      const add = parse(m.amount);
+      if (!valid(add) || add <= 0 || (!this.cfg.unlimited && !Number.isSafeInteger(s.stack + add))) return err("Enter a positive amount within the supported chip range.");
       if (t.maxBuy != null && s.stack + add > t.maxBuy) return err(`A stack can't be more than ${t.maxBuy.toLocaleString()}.`);
       if (!(await this.host.debit(uid, add, "add chips"))) return err("You don't have enough chips.");
       s.stack += add; s.startStack += add;

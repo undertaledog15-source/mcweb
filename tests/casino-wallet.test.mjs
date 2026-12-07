@@ -6,7 +6,7 @@ import { testDb } from "./casino-d1.mjs";
 const T0 = 1_800_000_000_000;
 const MIN = 60_000;
 
-test("a new player starts with 10,000 chips and a ledger row", async () => {
+test("a new player starts with the configured chips and a ledger row", async () => {
   const db = testDb();
   const w = await wallet(db, 7, T0);
   assert.equal(w.chips, START_CHIPS);
@@ -36,7 +36,7 @@ test("refill plan: 100 per full 15 minutes, only under the floor, never past it"
 test("going broke means a short wait, not endless chips", async () => {
   const db = testDb();
   await wallet(db, 1, T0);
-  assert.equal((await debit(db, 1, 10_000, "blackjack", "bet", T0)).ok, true);
+  assert.equal((await debit(db, 1, START_CHIPS, "blackjack", "bet", T0)).ok, true);
   assert.equal((await wallet(db, 1, T0 + 10 * MIN)).chips, 0, "not yet");
   let w = await wallet(db, 1, T0 + 15 * MIN);
   assert.equal(w.chips, 100);
@@ -53,9 +53,9 @@ test("going broke means a short wait, not endless chips", async () => {
 test("the refill clock starts when the balance drops under the floor, not before", async () => {
   const db = testDb();
   await wallet(db, 1, T0);
-  // Sits at 10,000 for a week, then loses it all.
+  // The balance stays above the floor for a week, then drops below it.
   const later = T0 + 7 * 24 * 60 * MIN;
-  await debit(db, 1, 9_000, "roulette", "bet", later); // 1,000 left: under the floor now
+  await debit(db, 1, START_CHIPS - 1000, "roulette", "bet", later); // 1,000 left: under the floor now
   const w = await wallet(db, 1, later + MIN);
   assert.equal(w.chips, 1000, "no refill banked from the week it was above the floor");
   assert.equal((await wallet(db, 1, later + 15 * MIN)).chips, 1100);
@@ -65,19 +65,20 @@ test("a balance never goes negative and a failed bet leaves no ledger row", asyn
   const db = testDb();
   await wallet(db, 1, T0);
   const before = db.raw.prepare("SELECT COUNT(*) AS n FROM chip_ledger").get().n;
-  assert.equal((await debit(db, 1, 10_001, "blackjack", "bet", T0)).ok, false);
+  assert.equal((await debit(db, 1, START_CHIPS + 1, "blackjack", "bet", T0)).ok, false);
   assert.equal((await debit(db, 1, -5, "blackjack", "bet", T0)).ok, false);
   assert.equal((await debit(db, 1, 0, "blackjack", "bet", T0)).ok, false);
   assert.equal((await debit(db, 99, 10, "blackjack", "bet", T0)).ok, false, "no balance yet");
   assert.equal(db.raw.prepare("SELECT COUNT(*) AS n FROM chip_ledger").get().n, before);
-  assert.equal((await wallet(db, 1, T0)).chips, 10_000);
+  assert.equal((await wallet(db, 1, T0)).chips, START_CHIPS);
   assert.throws(() => db.raw.prepare("UPDATE chip_balances SET chips = -1 WHERE user_id = 1").run(), /CHECK/);
 });
 
 test("two bets at once can't spend the same chips twice", async () => {
   const db = testDb();
   await wallet(db, 1, T0);
-  const results = await Promise.all([debit(db, 1, 6000, "holdem", "buy-in", T0), debit(db, 1, 6000, "holdem", "buy-in", T0)]);
+  const bet = START_CHIPS - 4000;
+  const results = await Promise.all([debit(db, 1, bet, "holdem", "buy-in", T0), debit(db, 1, bet, "holdem", "buy-in", T0)]);
   assert.equal(results.filter((r) => r.ok).length, 1);
   assert.equal((await wallet(db, 1, T0)).chips, 4000);
 });
@@ -89,9 +90,9 @@ test("every change is in the ledger and the ledger can't be edited", async () =>
   await credit(db, 1, 1250, "blackjack", "payout", T0 + 2);
   await creditMany(db, [{ uid: 1, amount: 50, game: "roulette", reason: "payout" }, { uid: 1, amount: 0, game: "roulette", reason: "x" }], T0 + 3);
   const rows = db.raw.prepare("SELECT delta, balance, reason FROM chip_ledger WHERE user_id = 1 ORDER BY id").all();
-  assert.deepEqual(rows.map((r) => r.delta), [10_000, -500, 1250, 50]);
-  assert.deepEqual(rows.map((r) => r.balance), [10_000, 9500, 10_750, 10_800]);
-  assert.equal((await wallet(db, 1, T0 + 4)).chips, 10_800);
+  assert.deepEqual(rows.map((r) => r.delta), [START_CHIPS, -500, 1250, 50]);
+  assert.deepEqual(rows.map((r) => r.balance), [START_CHIPS, START_CHIPS - 500, START_CHIPS + 750, START_CHIPS + 800]);
+  assert.equal((await wallet(db, 1, T0 + 4)).chips, START_CHIPS + 800);
   assert.throws(() => db.raw.prepare("UPDATE chip_ledger SET delta = 1").run(), /append-only/);
   assert.throws(() => db.raw.prepare("DELETE FROM chip_ledger").run(), /append-only/);
 });

@@ -33,6 +33,7 @@ export function newTable(rnd = randomInt) {
 
 export const newSeat = (uid, name) => ({ uid, name, bet: 0, hands: [], insurance: 0, insured: null, idle: 0, away: false });
 export const newHand = (cards, bet, extra = {}) => ({ cards, bet, done: false, doubled: false, split: false, ...extra });
+export const insuranceCost = (bet) => typeof bet === "bigint" ? bet / 2n : bet / 2;
 
 export function draw(t, rnd = randomInt) {
   if (!t.shoe.length) t.shoe = newShoe(rnd);
@@ -109,7 +110,7 @@ export function check(t, seat, action) {
     if (t.phase !== "insurance") return { error: "Insurance isn't offered right now." };
     if (!s.hands.length) return { error: "You aren't in this round." };
     if (s.insured !== null) return { error: "You already answered." };
-    return { cost: s.bet / 2 };
+    return { cost: insuranceCost(s.bet) };
   }
   if (action === "decline") {
     if (t.phase !== "insurance" || !s.hands.length || s.insured !== null) return { error: "Nothing to decline." };
@@ -134,7 +135,7 @@ export function apply(t, seat, action, rnd = randomInt) {
   const s = t.seats[seat];
   if (action === "insure" || action === "decline") {
     s.insured = action === "insure";
-    if (s.insured) s.insurance = s.bet / 2;
+    if (s.insured) s.insurance = insuranceCost(s.bet);
     const waiting = t.seats.some((x) => x && x.hands.length && x.insured === null && !x.away);
     if (!waiting) afterInsurance(t);
     return;
@@ -146,7 +147,7 @@ export function apply(t, seat, action, rnd = randomInt) {
   } else if (action === "stand") {
     hand.done = true;
   } else if (action === "double") {
-    hand.bet *= 2;
+    hand.bet *= typeof hand.bet === "bigint" ? 2n : 2;
     hand.doubled = true;
     hand.cards.push(draw(t, rnd));
     hand.done = true;
@@ -196,21 +197,24 @@ export function settle(t) {
   const out = [];
   t.seats.forEach((s, seat) => {
     if (!s || !s.hands.length) return;
-    let staked = 0, back = 0;
+    const big = typeof s.hands[0].bet === "bigint";
+    const zero = big ? 0n : 0;
+    let staked = zero, back = zero;
     const hands = s.hands.map((h) => {
       const v = handValue(h.cards).total;
       let outcome, pay;
-      if (v > 21) { outcome = "bust"; pay = 0; }
-      else if (isNatural(h)) { if (dBJ) { outcome = "push"; pay = h.bet; } else { outcome = "blackjack"; pay = h.bet + (h.bet * 3) / 2; } }
-      else if (dBJ) { outcome = "lose"; pay = 0; }
-      else if (dealer > 21 || v > dealer) { outcome = "win"; pay = h.bet * 2; }
+      if (v > 21) { outcome = "bust"; pay = zero; }
+      else if (isNatural(h)) { if (dBJ) { outcome = "push"; pay = h.bet; } else { outcome = "blackjack"; pay = h.bet + (big ? (h.bet * 3n) / 2n : (h.bet * 3) / 2); } }
+      else if (dBJ) { outcome = "lose"; pay = zero; }
+      else if (dealer > 21 || v > dealer) { outcome = "win"; pay = h.bet * (big ? 2n : 2); }
       else if (v === dealer) { outcome = "push"; pay = h.bet; }
-      else { outcome = "lose"; pay = 0; }
+      else { outcome = "lose"; pay = zero; }
       staked += h.bet; back += pay;
       return { outcome, bet: h.bet, pay, total: v };
     });
-    const insPay = s.insurance && dBJ ? s.insurance * 3 : 0;
-    staked += s.insurance; back += insPay;
+    const insurance = s.insurance || zero;
+    const insPay = insurance && dBJ ? insurance * (big ? 3n : 3) : zero;
+    staked += insurance; back += insPay;
     out.push({ seat, uid: s.uid, hands, insurance: s.insurance, insurancePay: insPay, staked, back, net: back - staked,
       wins: hands.filter((h) => h.outcome === "win" || h.outcome === "blackjack").length,
       blackjack: hands.some((h) => h.outcome === "blackjack") });

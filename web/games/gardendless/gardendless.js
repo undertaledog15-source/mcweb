@@ -482,6 +482,7 @@
   function hookKeys(win) {
     if (!win?.document || hookedDocs.has(win.document)) return;
     hookedDocs.add(win.document);
+    win.addEventListener("keydown", core.quickRedirect, true);
     win.addEventListener("keydown", forwardKey, true);
     win.addEventListener("keyup", forwardKey, true);
   }

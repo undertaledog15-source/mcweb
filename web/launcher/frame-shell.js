@@ -12,6 +12,12 @@
   const game = (location.pathname.match(/^\/games\/([\w-]+)\//) || [])[1] || "";
   const read = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
 
+  // Capture before game key remaps and engine input handlers.
+  if (parent !== globalThis) addEventListener("keydown", (event) => {
+    if (!event.shiftKey) return;
+    try { parent.LauncherSocial?.core?.quickRedirect(event); } catch { /* cross-origin embed */ }
+  }, true);
+
   // ---- sound ----
   const contexts = new Set();
   const paused = new Set();

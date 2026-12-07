@@ -7,7 +7,6 @@
   <meta name="robots" content="noindex, nofollow, noarchive">
   <meta name="color-scheme" content="dark light">
   <link rel="icon" href="/mcweb-icon.svg" type="image/svg+xml">
-  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
   <link rel="preload" href="/fonts/launcher-sans-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
   <script>
     // The colour theme from last time, before anything paints (social/core.js keeps it current).
@@ -16,7 +15,7 @@
     // scripts load, and social/core.js uses these answers instead of asking
     // again. (Before the stylesheets: a script after them would wait for them.)
     try {
-      if (localStorage.getItem("lx-signed-in") === "1" && !localStorage.getItem("mcweb_friends_key")) {
+      if (!/^\/status\/?$/.test(location.pathname) && localStorage.getItem("lx-signed-in") === "1" && !localStorage.getItem("mcweb_friends_key")) {
         const post = (route, body) => fetch("/api/" + route, { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json", "x-launcher": "1" }, body });
         globalThis.LauncherEarly = { boot: post("boot", "{}"), sync: post("sync", '{"idleSince":null}') };
         // A console layout (Row / Tiles) last time: its look from the first paint, so the page
@@ -42,10 +41,22 @@
     addEventListener("pagereveal", cxNav);
     addEventListener("pageswap", cxNav);
   </script>
+  <link rel="preload" href="/launcher/themes.css" as="style">
   <link rel="stylesheet" href="/social/social.css">
   <link rel="stylesheet" href="/launcher/launcher.css">
-  <link rel="stylesheet" href="/launcher/mcui.css">
-  <link rel="stylesheet" href="/launcher/sequel.css">
+  <template id="assets-horizon">
+    <link rel="stylesheet" href="/launcher/mcui.css">
+    <link rel="stylesheet" href="/launcher/sequel.css">
+    <script src="/launcher/mcui.js"></script>
+    <script src="/launcher/sequel-config.js"></script>
+    <script src="/launcher/sequel.js"></script>
+  </template>
+  <template id="assets-admin">
+    <script src="/launcher/admin-extra.js"></script>
+  </template>
+  <template id="assets-hosting">
+    <script src="/launcher/hosting.js"></script>
+  </template>
   <link rel="stylesheet" href="/launcher/console.css">
   <link rel="stylesheet" href="/launcher/pages.css">
   <title>Launcher</title>
@@ -63,12 +74,8 @@
   <script src="/social/extras.js"></script>
   <script src="/social/achievements.js"></script>
   <script src="/launcher/builds.js"></script>
-  <script src="/launcher/mcui.js"></script>
-  <script src="/launcher/sequel-config.js"></script>
-  <script src="/launcher/sequel.js"></script>
   <script src="/launcher/stream-input.js"></script>
   <script src="/launcher/streaming.js"></script>
-  <script src="/launcher/intelligence.js"></script>
   <script src="/launcher/loading.js"></script>
   <script src="/launcher/apps.js"></script>
   <script src="/launcher/console.js"></script>
@@ -77,8 +84,6 @@
   <script src="/launcher/installs.js"></script>
   <script src="/launcher/controls.js"></script>
   <script src="/launcher/features.js"></script>
-  <script src="/launcher/hosting.js"></script>
-  <script src="/launcher/admin-extra.js"></script>
   <script src="/launcher/launcher.js"></script>
 </body>
 </html>

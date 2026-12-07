@@ -2,10 +2,9 @@
 // A launch path is always a same-origin "/games/<slug>/" path set by an admin;
 // nothing from a request is ever used as a redirect target.
 import { adminPerms, prefsOf } from "./auth.js";
-import { DONATIONS_VENMO_KEY } from "./donations.js";
 import { END_KEY, endFrom } from "./mcserver.js";
 import { HZ_END_KEY } from "./hzserver.js";
-import { hasDonorTag, nametagWhoStep, nametagsFrom } from "./nametags.js";
+import { nametagWhoStep, nametagsFrom } from "./nametags.js";
 import { streamingAccess } from "./streaming.js";
 import { SECRET_GAMES, huntBoot, huntFinishers } from "./hunt.js";
 import { HEAD_ADMIN_ID, avatarUrl, displayNamesFrom, displayNamesStep, gameName, json } from "./util.js";
@@ -78,15 +77,16 @@ export const gameRoutes = {
     // One round trip after sign-in: the games, the site settings and (when it
     // isn't the head admin, who has every permission) the admin grants.
     const head = user.id === HEAD_ADMIN_ID;
-    const out = await db.batch([
+    const bootData = db.batch([
       ...gameSteps(db, user.id),
-      db.prepare("SELECT k, v FROM settings WHERE k IN ('banner', 'downloads_url', 'backups_url', 'update_url', 'gif_klipy', 'gif_giphy', 'nametags', 'mcserver.url', 'mcserver.seen', 'hzserver.url', 'hzserver.seen', ?, ?, ?) OR k LIKE 'banner:%'").bind(END_KEY, HZ_END_KEY, DONATIONS_VENMO_KEY),
+      db.prepare("SELECT k, v FROM settings WHERE k IN ('banner', 'downloads_url', 'backups_url', 'update_url', 'gif_klipy', 'gif_giphy', 'nametags', 'mcserver.url', 'mcserver.seen', 'hzserver.url', 'hzserver.seen', ?, ?) OR k LIKE 'banner:%'").bind(END_KEY, HZ_END_KEY),
       // (Feedback: how many of your submissions an admin has answered since you last looked)
       db.prepare("SELECT COUNT(*) AS n FROM feedback WHERE user_id = ? AND player_unread = 1").bind(user.id),
       ...(head ? [] : [db.prepare("SELECT perm FROM admin_grants WHERE user_id = ?").bind(user.id)]),
       displayNamesStep(db),
       nametagWhoStep(db), // (who wears which name tag: server/nametags.js; always last)
     ]);
+    const [out, vx, vxFinish] = await Promise.all([bootData, huntBoot(db, user.id), huntFinishers(db)]);
     const perms = head ? null : out[5].results.map((r) => r.perm); // as adminPerms gives them
     const feedbackUnread = out[4].results[0]?.n || 0;
     const set = Object.fromEntries(out[3].results.map((r) => [r.k, r.v]));
@@ -102,18 +102,17 @@ export const gameRoutes = {
       head: user.id === HEAD_ADMIN_ID,
       admin: perms === null ? "all" : perms,
       streaming: await streamingAccess(c),
-      intelligence: hasDonorTag(nametags?.tags, nametags?.who[user.name.toLowerCase()]),
       prefs: prefsOf(user),
       feedbackUnread,
       // The secret hunt (server/hunt.js): null for anyone who hasn't entered the code.
-      vx: await huntBoot(db, user.id),
+      vx,
       games,
       now: Date.now(), // the server's clock, for unlock countdowns
       // update: where "Update Needed" links (launcher/builds.js); the Downloads link when unset.
       // mcEnd: always null now (the MC-Web Server's End banner was removed 2026-11-13; the pages hide it).
       // gifs: the chat's GIF search keys (Admin > Site), which the browser uses directly.
       // hzEnd: whether the End is open on the Horizon Server (server/hzserver.js), for the Horizon pages.
-      site: { donationsVenmo: set[DONATIONS_VENMO_KEY] || null, vxFinish: await huntFinishers(db), banner: banner || null, gameBanners, downloads: downloads || null, backups: backups || null, update: update || downloads || null, mcEnd: null, hzEnd,
+      site: { vxFinish, banner: banner || null, gameBanners, downloads: downloads || null, backups: backups || null, update: update || downloads || null, mcEnd: null, hzEnd,
         gifs: { klipy: set.gif_klipy || null, giphy: set.gif_giphy || null },
         // nametags: the admin-made name tags and who wears them (server/nametags.js)
         nametags,

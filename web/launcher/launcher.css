@@ -151,8 +151,6 @@ html:has(.lx-shell:not(.full)) { scrollbar-gutter: stable; }
   -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E") no-repeat center / contain;
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E") no-repeat center / contain; }
 .lx-search-wrap:focus-within::before { background: var(--ls-accent); }
-/* (phones have no search box, so no "No games found" in their row of games either) */
-@media (max-width: 900px) { .lx-lib-list > .lx-lib-none { display: none; } }
 .lx-lib-row { position: relative; display: flex; align-items: center; gap: 11px; padding: 6px 8px; margin: 1px 0; border-radius: calc(8px * var(--sq, 1)); color: var(--ls-text); text-decoration: none; font-weight: 500; transition: background var(--ls-t1) var(--ls-ease), color var(--ls-t1) var(--ls-ease); }
 .lx-lib-row:hover { background: var(--ls-hover); color: var(--ls-strong); }
 .lx-lib-row:active { background: var(--ls-active); }
@@ -461,7 +459,11 @@ a.lx-update-line:hover { text-decoration: underline; }
   /* the game list becomes a row of games to swipe through */
   .lx-library { background: none; }
   .lx-lib-side { position: static; max-height: none; border-right: 0; border-bottom: 1px solid var(--ls-line); padding: 10px 0; overflow: visible; }
-  .lx-lib-side .lx-search-wrap, .lx-lib-list > .ls-sect, .lx-lib-list > .lx-lib-recent, .lx-lib-side .lx-lib-row-tags, .lx-lib-none { display: none; }
+  .lx-lib-side .lx-search-wrap { margin: 0 12px 8px; }
+  .lx-lib-list > .ls-sect, .lx-lib-list > .lx-lib-recent, .lx-lib-side .lx-lib-row-tags,
+  .lx-lib-side .lx-kbd, .lx-lib-list .lx-lib-none :is(.lx-lib-none-ic, .lx-lib-none-q) { display: none; }
+  .lx-lib-list .lx-lib-none { flex-direction: row; gap: 8px; padding: 4px 12px; flex: none; margin: 0 20px 0 0; }
+  .lx-lib-list .lx-lib-none .ls-link { margin-top: 0; }
   .lx-lib-list { display: flex; gap: 6px; overflow-x: auto; padding: 0 12px; scrollbar-width: none; }
   /* the row fades out at the right edge, a hint that it scrolls */
   .lx-lib-list { -webkit-mask-image: linear-gradient(90deg, var(--t-color-000000) calc(100% - 28px), transparent); mask-image: linear-gradient(90deg, var(--t-color-000000) calc(100% - 28px), transparent); }
@@ -1190,6 +1192,10 @@ a.lx-player-name:hover { color: var(--ls-accent); text-decoration: underline; te
 .lx-narrow .lx-form-actions { margin-top: 2px; }
 .lx-inline-form { display: flex; align-items: center; gap: 8px; }
 .lx-inline-form > .ls-input { flex: 1; min-width: 0; }
+.lx-quick-link { flex-wrap: wrap; }
+.lx-quick-link > .ls-input { flex-basis: 220px; }
+.lx-quick-link + [role="status"]:not(:empty) { margin-top: 8px; overflow-wrap: anywhere; }
+.lx-quick-link:has([aria-invalid]) + [role="status"] { color: var(--ls-danger); }
 /* Admin > Site: one-time invite codes (new-code row, then one row per code; used ones fade) */
 .lx-invite-new > .lx-invite-code-in { flex: 0 1 170px; }
 .lx-invite-code-in { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; text-transform: uppercase; letter-spacing: 0.06em; }
@@ -2271,6 +2277,10 @@ button.lx-update-line:hover { text-decoration: underline; }
 
 /* ---- leaderboards (games that keep one): the game view's card and #/library/<id>/leaderboard ---- */
 .lx-lb-card .lx-card-head h3 svg { color: var(--t-color-f0b847); }
+.lx-casino-picker { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.lx-casino-picker select.ls-input { width: auto; flex: 1 1 auto; min-width: 0; padding: 6px; font-size: 13px; cursor: pointer; }
+.lx-lb-row .lx-lb-score { max-width: 48%; text-align: right; }
+.lx-lb-score, .lx-lb-mine-score { overflow-wrap: anywhere; white-space: normal; }
 .lx-lb-card .lx-rows { gap: 2px; }
 .lx-lb-row { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 4px 8px; border-radius: calc(10px * var(--sq, 1)); }
 .lx-lb-row:hover { background: var(--ls-hover, var(--t-color-ffffff-alpha-0_04)); }
@@ -2292,7 +2302,7 @@ button.lx-update-line:hover { text-decoration: underline; }
 .lx-lb-hero { display: flex; align-items: center; gap: 24px; margin: 14px 0 20px; padding: 22px 24px; border: 1px solid var(--ls-line); border-radius: var(--ls-r-xl);
   background: radial-gradient(520px 200px at 0 0, var(--t-color-f0b847-alpha-0_13), transparent 70%), var(--ls-card); box-shadow: var(--ls-edge), var(--ls-e2); }
 .lx-lb-hero h2 { margin: 6px 0 2px; }
-.lx-lb-hero .lx-lb-mine { flex: none; min-width: 200px; margin: 0; padding: 14px 18px; }
+.lx-lb-hero .lx-lb-mine { flex: 0 1 auto; min-width: min(200px, 100%); max-width: 48%; margin: 0; padding: 14px 18px; }
 .lx-lb-podium { display: flex; justify-content: center; align-items: flex-end; gap: 14px; margin: 6px 0 22px; }
 .lx-lb-step { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 170px; min-width: 0; text-align: center; }
 .lx-lb-step > b { max-width: 100%; color: var(--ls-strong); }
@@ -2308,7 +2318,11 @@ button.lx-update-line:hover { text-decoration: underline; }
 .lx-lb-list .lx-lb-row { min-height: 54px; padding: 6px 12px; }
 @media (max-width: 700px) {
   .lx-lb-hero { flex-direction: column; align-items: stretch; }
+  .lx-lb-hero .lx-lb-mine { max-width: 100%; }
   .lx-lb-step { width: 30%; }
+  .lx-lb-list .lx-lb-row { flex-wrap: wrap; gap: 6px; padding: 8px 4px; }
+  .lx-lb-list .lx-lb-row .ls-grow { min-width: 30%; }
+  .lx-lb-list .lx-lb-score { margin-left: auto; max-width: 100%; }
 }
 
 /* ---- Settings > Appearance: the colour theme swatches (a small picture of each backdrop) ---- */
@@ -2502,23 +2516,3 @@ html:not(.lx-cx) .lx-lib-cols:not(:has(> .lx-lib-right > :not(.lx-fwp-empty))) {
 }
 
 .lx-usage-price { margin-top: 2px; font-weight: 600; color: var(--ls-text, inherit); opacity: 0.9; }
-
-/* Donations */
-.lx-donations { width: min(100%, 760px); margin-inline: auto; display: grid; gap: 16px; }
-.lx-donation-steps { display: grid; gap: 12px; padding-inline-start: 24px; line-height: 1.6; }
-.lx-donation-note { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 8px; }
-.lx-donation-note code { overflow-wrap: anywhere; user-select: all; }
-
-/* Intelligence chat */
-.lx-ai { width: min(100%, 760px); margin-inline: auto; display: grid; gap: 16px; min-width: 0; }
-.lx-ai-head, .lx-ai-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.lx-ai-head h2, .lx-ai-status { margin: 0; }
-.lx-ai-thread { display: grid; gap: 14px; max-height: 56vh; overflow: auto; align-content: start; }
-.lx-ai-thread[hidden] { display: none; }
-.lx-ai-message { min-width: 0; padding: 12px; border-radius: 12px; }
-.lx-ai-message.mine { width: fit-content; max-width: 90%; justify-self: end; background: rgba(127, 127, 127, .15); }
-.lx-ai-text { margin-top: 5px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
-.lx-ai-form { display: grid; gap: 8px; }
-.lx-ai-form textarea { width: 100%; resize: vertical; }
-.lx-ai-actions [hidden] { display: none; }
-.lx-ai-actions .ls-btn { margin-left: auto; flex-shrink: 0; }

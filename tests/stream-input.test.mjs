@@ -32,10 +32,11 @@ function viewer(separateKeys) {
     window.dispatchEvent(Object.assign(new Event("keyup"), { code }));
   };
   const activate = () => (keyboard || control).dispatchEvent(new MessageEvent("message", { data: "active-direct" }));
-  return { control, keyboard, tap, activate, stop, cancel: () => surface.dispatchEvent(new Event("pointercancel")) };
+  const hold = (code) => surface.dispatchEvent(Object.assign(new Event("keydown"), { code }));
+  return { control, keyboard, tap, hold, activate, stop, cancel: () => surface.dispatchEvent(new Event("pointercancel")) };
 }
 
-const tap = (code) => [{ t: "key", code, down: true }, { t: "key", code, down: false }];
+const tap = (code) => [{ t: "key", code, down: true, v: 3 }, { t: "key", code, down: false, v: 3 }];
 
 test("dedicated keyboard sends quick taps behind its heartbeat before the reply arrives", () => {
   const session = viewer(true);
@@ -74,6 +75,18 @@ test("typing resumes immediately after pointer cancellation while the surface is
     assert.deepEqual(session.keyboard.sent.slice(1), [
       { t: "release" }, { t: "keep", v: 2 }, ...tap("KeyA"),
     ]);
+  } finally {
+    session.stop();
+  }
+});
+
+test("control recovery restores held keys with the current keyboard protocol", () => {
+  const session = viewer(true);
+  try {
+    session.keyboard.dispatchEvent(new MessageEvent("message", { data: "busy" }));
+    session.hold("KeyA");
+    session.activate();
+    assert.deepEqual(session.keyboard.sent.at(-1), { t: "key", code: "KeyA", down: true, v: 3 });
   } finally {
     session.stop();
   }

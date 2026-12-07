@@ -143,6 +143,15 @@ const PREF_SHAPE = {
 export function cleanPrefs(input) {
   const out = {};
   if (!input || typeof input !== "object") return out;
+  if (input.quickLink === "") out.quickLink = "";
+  else if (typeof input.quickLink === "string" && input.quickLink.length <= 2048) {
+    try {
+      const url = new URL(input.quickLink);
+      if (["http:", "https:"].includes(url.protocol) && !url.username && !url.password && url.href.length <= 2048) {
+        out.quickLink = url.href;
+      }
+    } catch { /* Ignore malformed links like other invalid preferences. */ }
+  }
   for (const [k, rule] of Object.entries(PREF_SHAPE)) {
     const v = input[k];
     if (v === undefined) continue;
@@ -313,9 +322,13 @@ export const sessionRoutes = {
   },
 
   async prefs(c, body) {
-    const prefs = { ...prefsOf(c.user), ...cleanPrefs(body.prefs) };
-    await c.db.prepare("UPDATE users SET prefs = ? WHERE id = ?").bind(JSON.stringify(prefs), c.user.id).run();
-    return json({ prefs });
+    // Another tab may have updated unrelated preferences since authentication.
+    const patch = cleanPrefs(body.prefs);
+    const row = await c.db.prepare(`UPDATE users SET prefs = json_patch(
+      CASE WHEN json_valid(prefs) THEN prefs ELSE '{}' END, ?
+    ) WHERE id = ? RETURNING prefs`).bind(JSON.stringify(patch), c.user.id).first();
+    if (!row) return fail("Please sign in again.", 401);
+    return json({ prefs: prefsOf(row) });
   },
 };
 

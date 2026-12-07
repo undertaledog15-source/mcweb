@@ -26,9 +26,12 @@
       const boxes = new Map();
       const box = (k) => { let b = boxes.get(k); if (!b) { b = h("div.cs-hand"); boxes.set(k, b); } return b; };
       const countdown = Casino.countdown(bar);
-      let curBet = 0;
-      const rack = Casino.rack(Casino.denoms.filter((v) => v >= t.min && (t.max == null || v <= t.max) && v % t.step === 0).reverse().slice(-5), (v) => api.send({ t: "bet", amount: curBet + v }));
-      const custom = t.max == null ? h("input.cs-btn", { type: "number", min: t.min, step: t.step, placeholder: "Custom bet", "aria-label": "Custom total bet" }) : null;
+      let curBet = t.unlimited ? 0n : 0;
+      const rack = Casino.rack(Casino.denoms.filter((v) => v >= t.min && (t.max == null || v <= t.max) && v % t.step === 0).reverse().slice(-5), (v) => api.send({ t: "bet", amount: t.unlimited ? String(curBet + BigInt(v)) : curBet + v }));
+      const custom = t.max == null ? h("input.cs-btn", {
+        ...(t.unlimited ? { type: "text", inputmode: "numeric", pattern: "[0-9]+" } : { type: "number", min: t.min, step: t.step }),
+        placeholder: "Custom bet", "aria-label": "Custom total bet",
+      }) : null;
       let lastRound = -1, lastPhase = "", msgTimer = null;
 
       const say = (text, ms = 0) => { msg.hidden = !text; msg.textContent = text || ""; clearTimeout(msgTimer); if (ms) msgTimer = setTimeout(() => { msg.hidden = true; }, ms); };
@@ -58,14 +61,24 @@
           });
           root.append(row);
         }
-        if (s.bet) root.append(Casino.stack(s.hands.length ? s.hands.reduce((n, x) => n + x.bet, 0) : s.bet));
+        if (s.bet) root.append(Casino.stack(s.hands.length ? s.hands.reduce((n, x) => n + x.bet, t.unlimited ? 0n : 0) : s.bet));
         if (s.insurance) root.append(h("span.cs-badge", { text: `Insurance ${fmt(s.insurance)}` }));
-        if (res && res.net !== 0) root.append(h("span.cs-float " + (res.net > 0 ? "pos" : "neg"), { text: (res.net > 0 ? "+" : "") + fmt(res.net) }));
+        if (res?.net) root.append(h("span.cs-float " + (res.net > 0 ? "pos" : "neg"), { text: (res.net > 0 ? "+" : "") + fmt(res.net) }));
         root.append(h("div.cs-name", { text: s.name + (s.away ? " (away)" : "") }));
         return root;
       }
 
       function render(v) {
+        if (t.unlimited) {
+          v.me.lastBet = BigInt(v.me.lastBet);
+          for (const s of v.seats) {
+            if (!s) continue;
+            s.bet = BigInt(s.bet);
+            s.insurance = BigInt(s.insurance);
+            for (const hand of s.hands) hand.bet = BigInt(hand.bet);
+          }
+          for (const result of v.results || []) result.net = BigInt(result.net);
+        }
         const me = v.me.seat;
         const mine = me >= 0 ? v.seats[me] : null;
         const newRound = v.round !== lastRound && v.phase !== "betting";
@@ -102,7 +115,7 @@
           rack.disable((val) => (t.max != null && bet + val > t.max) || val > wallet);
           if (custom) {
             actions.append(custom, h("button.cs-btn", { type: "button", text: "Set bet", onclick: () => {
-              if (custom.value && custom.reportValidity()) api.send({ t: "bet", amount: custom.valueAsNumber });
+              if (custom.value && custom.reportValidity()) api.send({ t: "bet", amount: t.unlimited ? custom.value : custom.valueAsNumber });
             } }));
             if (!t.unlimited) {
               const allIn = Math.floor((wallet + bet) / t.step) * t.step;
@@ -111,13 +124,14 @@
           }
           actions.append(rack.el, h("span.cs-pill", null, "Bet ", h("b", { text: fmt(bet) })),
             h("button.cs-btn", { type: "button", text: "Clear", disabled: !bet, onclick: () => api.send({ t: "clear" }) }),
-            h("button.cs-btn", { type: "button", text: `Rebet ${v.me.lastBet ? fmt(v.me.lastBet) : ""}`, disabled: !v.me.lastBet || bet === v.me.lastBet || v.me.lastBet > wallet + bet, onclick: () => api.send({ t: "rebet" }) }),
+            h("button.cs-btn", { type: "button", text: `Rebet ${v.me.lastBet ? fmt(v.me.lastBet) : ""}`, disabled: !v.me.lastBet || bet === v.me.lastBet || (!t.unlimited && v.me.lastBet > wallet + bet), onclick: () => api.send({ t: "rebet" }) }),
             h("button.cs-btn", { type: "button", text: "Stand up", onclick: () => api.send({ t: "stand-up" }) }));
           say(bet ? "Waiting for the other players to bet. Dealing soon." : `Place your bet: ${fmt(t.min)}${t.max == null ? " minimum" : ` to ${fmt(t.max)}`}`);
         } else if (v.phase === "insurance") {
           if (mine.hands.length && mine.insured === null) {
-            actions.append(h("span", { text: `The dealer shows an ace. Insurance costs ${fmt(mine.bet / 2)} and pays 2 to 1.` }),
-              h("button.cs-btn.pri", { type: "button", text: "Take insurance", disabled: wallet < mine.bet / 2, onclick: () => api.send({ t: "insure" }) }),
+            const insurance = t.unlimited ? mine.bet / 2n : mine.bet / 2;
+            actions.append(h("span", { text: `The dealer shows an ace. Insurance costs ${fmt(insurance)} and pays 2 to 1.` }),
+              h("button.cs-btn.pri", { type: "button", text: "Take insurance", disabled: wallet < insurance, onclick: () => api.send({ t: "insure" }) }),
               h("button.cs-btn", { type: "button", text: "No thanks", onclick: () => api.send({ t: "decline" }) }));
             say("");
           } else say("Waiting for insurance answers…");

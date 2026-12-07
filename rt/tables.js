@@ -4,7 +4,7 @@
 // The Pages Function (functions/api/casino-ws.js) signs the player in and checks they may play;
 // the hub passes the socket on with the player's id and name in headers.
 import { DurableObject } from "cloudflare:workers";
-import { credit, creditMany, debit, recordResult, unlockAch, wallet } from "../server/chips.js";
+import { credit, creditMany, debit, recordResult, recordUnlimitedResult, unlockAch, wallet } from "../server/chips.js";
 import { tableOf } from "../server/casino/tables.js";
 import { BlackjackRoom } from "./table-blackjack.js";
 import { HoldemRoom } from "./table-holdem.js";
@@ -30,6 +30,15 @@ export class Table extends DurableObject {
     if (!cfg || !ROOMS[game]) throw new Error("no such table");
     this.name = name;
     this.room = new ROOMS[game](this.host(game, cfg.unlimited), cfg);
+    if (!cfg.unlimited && this.env.CASINO_RESET_EPOCH && await this.ctx.storage.get("resetEpoch") !== this.env.CASINO_RESET_EPOCH) {
+      await this.ctx.storage.transaction(async (txn) => {
+        await txn.delete("state");
+        await txn.put("resetEpoch", this.env.CASINO_RESET_EPOCH);
+      });
+      await this.ctx.storage.deleteAlarm();
+      for (const ws of this.ctx.getWebSockets()) ws.close(1012, "Casino reset");
+      return;
+    }
     await this.room.load(await this.ctx.storage.get("state"));
   }
 
@@ -41,11 +50,11 @@ export class Table extends DurableObject {
       now: () => Date.now(),
       db: this.env.DB,
       users: () => new Set(self.ctx.getWebSockets().map((ws) => self.info(ws).uid).filter(Boolean)),
-      send(uid, msg) { const text = JSON.stringify(msg); for (const ws of self.ctx.getWebSockets("u" + uid)) { try { ws.send(text); } catch { /* closing */ } } },
+      send(uid, msg) { const text = JSON.stringify(msg, (_, value) => typeof value === "bigint" ? value.toString() : value); for (const ws of self.ctx.getWebSockets("u" + uid)) { try { ws.send(text); } catch { /* closing */ } } },
       sendViews(view) { for (const uid of this.users()) this.send(uid, { t: "state", ...view(uid) }); },
       async save(state) { await self.ctx.storage.put("state", state); },
       async debit(uid, amount, reason) {
-        if (unlimited) return Number.isSafeInteger(amount) && amount > 0;
+        if (unlimited) return (typeof amount === "bigint" || Number.isSafeInteger(amount)) && amount > 0;
         const r = await debit(self.env.DB, uid, amount, game, reason, Date.now());
         if (r.ok) this.send(uid, { t: "wallet", chips: r.chips });
         return r.ok;
@@ -69,6 +78,10 @@ export class Table extends DurableObject {
       async result(uid, { net, streak }, earned) {
         try {
           const now = Date.now();
+          if (unlimited) {
+            await recordUnlimitedResult(self.env.DB, uid, `unlimited:${game}`, { net: BigInt(net), streak }, now);
+            return;
+          }
           const s = await recordResult(self.env.DB, uid, unlimited ? `unlimited:${game}` : game, { net, streak }, now);
           if (unlimited) return;
           const ids = earned(s);
@@ -80,6 +93,7 @@ export class Table extends DurableObject {
   }
 
   info(ws) { try { return ws.deserializeAttachment() || {}; } catch { return {}; } }
+  inMaintenance() { return this.env.CASINO_MAINTENANCE === "1" && !this.room?.cfg.unlimited; }
   run(fn) {
     const p = this.queue.then(fn);
     this.queue = p.catch((e) => console.error("table error", this.name, e?.stack || e));
@@ -99,6 +113,7 @@ export class Table extends DurableObject {
     const name = `${m[1]}:${Number(m[2])}`;
     if (!tableOf(m[1], Number(m[2]))) return new Response("no such table", { status: 404 });
     if (!this.room) { await this.ctx.storage.put("name", name); await this.open(name); }
+    if (this.inMaintenance()) return new Response("Casino maintenance", { status: 503 });
     if (m[3] === "info") return new Response(JSON.stringify(this.room.info()), { headers: { "content-type": "application/json" } });
     if (request.headers.get("upgrade") !== "websocket") return new Response("WebSocket only", { status: 426 });
     const uid = Number(request.headers.get("x-uid"));
@@ -115,12 +130,12 @@ export class Table extends DurableObject {
   }
 
   async webSocketMessage(ws, message) {
-    if (typeof message !== "string" || message.length > 2048) return;
+    if (typeof message !== "string" || message.length > (this.room?.cfg.unlimited ? 1_048_576 : 2048)) return;
     let m;
     try { m = JSON.parse(message); } catch { return; }
     if (!m || typeof m !== "object" || typeof m.t !== "string") return;
     const { uid, name } = this.info(ws);
-    if (!uid || !this.room) return;
+    if (!uid || !this.room || this.inMaintenance()) return;
     await this.run(async () => {
       await this.room.message(uid, name, m, (msg) => { try { ws.send(JSON.stringify(msg)); } catch { /* closing */ } });
       await this.after();
@@ -129,7 +144,7 @@ export class Table extends DurableObject {
 
   async closed(ws) {
     const { uid } = this.info(ws);
-    if (!uid || !this.room) return;
+    if (!uid || !this.room || this.inMaintenance()) return;
     await this.run(async () => {
       // (this socket is already gone from getWebSockets once closed; another tab of theirs may remain)
       if (!this.ctx.getWebSockets("u" + uid).some((s) => s !== ws)) await this.room.disconnect(uid);
@@ -140,7 +155,7 @@ export class Table extends DurableObject {
   async webSocketError(ws) { await this.closed(ws); }
 
   async alarm() {
-    if (!this.room) return;
+    if (!this.room || this.inMaintenance()) return;
     await this.run(async () => { await this.room.tick(Date.now()); await this.after(); });
   }
 }

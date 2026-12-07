@@ -52,10 +52,11 @@
       const say = (text) => { msg.hidden = !text; msg.textContent = text || ""; };
 
       function unlimitedAmount(title, min, action, send) {
-        const input = h("input.cs-btn", { type: "number", min, step: 1, required: true, value: min, "aria-label": "Chips" });
+        const input = h("input.cs-btn", { type: "text", inputmode: "numeric", pattern: "[0-9]+", required: true, value: min, "aria-label": "Chips" });
         Casino.modal(title, h("label", null, "Chips ", input), [["Cancel", ""], [action, "pri", () => {
           if (!input.reportValidity()) return false;
-          send(input.valueAsNumber);
+          if (BigInt(input.value) < BigInt(min)) { Casino.toast(`Enter at least ${fmt(min)} chips.`, "bad"); return false; }
+          send(input.value);
           return true;
         }]]);
       }
@@ -113,6 +114,26 @@
       }
 
       function render(v) {
+        if (t.unlimited) {
+          v.pot = BigInt(v.pot);
+          v.currentBet = BigInt(v.currentBet);
+          for (const seat of v.seats) {
+            if (!seat) continue;
+            seat.stack = BigInt(seat.stack);
+            seat.bet = BigInt(seat.bet);
+          }
+          for (const row of v.result?.rows || []) {
+            row.net = BigInt(row.net);
+            row.won = BigInt(row.won);
+          }
+          if (v.legal) {
+            v.legal.call = BigInt(v.legal.call);
+            if (v.legal.raise) {
+              v.legal.raise.min = BigInt(v.legal.raise.min);
+              v.legal.raise.max = BigInt(v.legal.raise.max);
+            }
+          }
+        }
         const me = v.me.seat;
         const mine = me >= 0 ? v.seats[me] : null;
         seatLayer.replaceChildren(...v.seats.map((s, i) => seatEl(v, s, i, me)));
@@ -139,7 +160,19 @@
           actions.append(h("button.cs-btn.bad", { type: "button", text: "Fold", onclick: () => api.send({ t: "fold" }) }),
             l.check ? h("button.cs-btn.acc", { type: "button", text: "Check", onclick: () => api.send({ t: "check" }) })
               : h("button.cs-btn.acc", { type: "button", text: toCall >= mine.stack ? `All in ${fmt(mine.stack)}` : `Call ${fmt(toCall)}`, onclick: () => api.send({ t: "call" }) }));
-          if (l.raise) {
+          if (l.raise && t.unlimited) {
+            const { min, max } = l.raise;
+            const send = (amount) => api.send({ t: "raise", amount: String(amount) });
+            const label = v.currentBet ? "Raise to" : "Bet";
+            const quick = (text, amount) => h("button.cs-btn", { type: "button", text, onclick: () => send(amount < min ? min : amount > max ? max : amount) });
+            actions.append(quick("Min", min), quick("½ pot", v.currentBet + potNow / 2n),
+              quick("Pot", v.currentBet + potNow), quick("All in", max),
+              h("button.cs-btn.pri", { type: "button", text: label, onclick: () =>
+                unlimitedAmount(label, min, label, (amount) => {
+                  if (BigInt(amount) <= max) send(amount);
+                  else Casino.toast("That amount exceeds your stack.", "bad");
+                }) }));
+          } else if (l.raise) {
             const amount = h("input", { type: "number", min: l.raise.min, max: l.raise.max, value: raiseTo, style: "width:110px;padding:10px;border-radius:var(--r-s);border:0;background:var(--t-surface-2,#1a232f);color:inherit;font:inherit;font-weight:800" });
             const slider = h("input", { type: "range", min: l.raise.min, max: l.raise.max, value: raiseTo, step: 1, style: "width:min(220px,30vw)" });
             const set = (n) => { raiseTo = Math.max(l.raise.min, Math.min(l.raise.max, Math.round(n))); amount.value = raiseTo; slider.value = raiseTo; go.textContent = raiseTo >= l.raise.max ? `All in ${fmt(raiseTo)}` : `${v.currentBet ? "Raise to" : "Bet"} ${fmt(raiseTo)}`; };

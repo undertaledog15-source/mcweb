@@ -4,7 +4,7 @@
 // append-only chip_ledger, written in the same batch (one transaction) as the balance.
 // `db` is a D1 database (or anything shaped like one: tests use node:sqlite).
 
-export const START_CHIPS = 10_000;
+export const START_CHIPS = 20_000;
 export const REFILL_FLOOR = 2_000; // a refill only happens while the balance is under this
 export const REFILL_CHIPS = 100;
 export const REFILL_EVERY_MS = 15 * 60_000;
@@ -109,6 +109,27 @@ export async function recordResult(db, uid, game, { net, streak }, now) {
     + "best_streak = MAX(best_streak, CASE ? WHEN 'win' THEN streak + 1 ELSE 0 END), updated = excluded.updated")
     .bind(uid, game, win, net, bestWin, bestWin > 0 ? now : 0, first, first, now, streak, streak).run();
   return db.prepare("SELECT hands, wins, net, best_win, streak, best_streak FROM casino_stats WHERE game = ? AND user_id = ?").bind(game, uid).first();
+}
+
+// A prefix keeps SQLite's INTEGER affinity from rounding these decimal values.
+export async function recordUnlimitedResult(db, uid, game, { net, streak }, now) {
+  const win = Number(streak === "win");
+  const read = (value) => typeof value === "string" && value.startsWith("@") ? BigInt(value.slice(1)) : BigInt(value ?? 0);
+  const best = net > 0n ? net : 0n;
+  for (;;) {
+    const row = await db.prepare("SELECT net, best_win FROM casino_stats WHERE game = ? AND user_id = ?").bind(game, uid).first();
+    const nextNet = "@" + (read(row?.net) + net);
+    const previousBest = read(row?.best_win);
+    const nextBest = "@" + (best > previousBest ? best : previousBest);
+    const result = await db.prepare(`INSERT INTO casino_stats
+      (user_id, game, hands, wins, net, best_win, best_at, updated)
+      VALUES (?, ?, 1, ?, ?, ?, ?, ?)
+      ON CONFLICT (game, user_id) DO UPDATE SET hands = hands + 1, wins = wins + excluded.wins,
+        net = excluded.net, best_win = excluded.best_win, best_at = CASE WHEN ? THEN excluded.best_at ELSE best_at END,
+        updated = excluded.updated WHERE net = ? AND best_win = ?`)
+      .bind(uid, game, win, nextNet, nextBest, best > 0n ? now : 0, now, Number(best > previousBest), row?.net ?? null, row?.best_win ?? null).run();
+    if (result.meta.changes) return;
+  }
 }
 
 /** Unlocks achievements (only ones that exist for the game). Returns the new ones: [{ id, name, descr }]. */

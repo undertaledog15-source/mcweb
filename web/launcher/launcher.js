@@ -167,23 +167,48 @@
     while (warmed.size > keep) warmed.delete(warmed.keys().next().value);
     loadPic(src).wait.then((good) => { if (!good || warmed.get(src) !== img) return; img.decoding = "async"; img.src = picLoads.get(src)?.url || src; img.decode().catch(() => {}); });
   }
+  // Covers have a fixed aspect ratio. Start fetching about a screen ahead,
+  // while the hero and navigation icons still load immediately.
+  const pendingCovers = new Map();
+  const coverObserver = typeof IntersectionObserver === "function" ? new IntersectionObserver((entries) => {
+    for (const { target, isIntersecting } of entries) {
+      if (!isIntersecting && target.isConnected) continue;
+      coverObserver.unobserve(target);
+      const start = pendingCovers.get(target);
+      pendingCovers.delete(target);
+      if (target.isConnected) start?.();
+    }
+  }, { rootMargin: "1000px 0px" }) : null;
+  function watchCovers() {
+    for (const img of pendingCovers.keys()) {
+      if (!img.isConnected) {
+        coverObserver.unobserve(img);
+        pendingCovers.delete(img);
+      } else coverObserver.observe(img);
+    }
+  }
   /** An <img> for `src` that shows once the picture is in; `onFail` runs instead if it can't load. */
   function artImg(sel, src, attrs, onFail) {
-    const p = loadPic(src, attrs?.fetchPriority);
+    const p = picLoads.get(src);
     const fail = (img) => { if (img.isConnected) onFail?.(img); };
-    if (p.state === "ok") {
+    if (p?.state === "ok") {
       const img = h(sel + ".in", { alt: "", ...attrs, src: p.url, decoding: "sync", draggable: false });
       img.addEventListener("error", () => fail(img), { once: true });
       return img;
     }
     const img = h(sel, { ...attrs, alt: attrs?.alt ?? "", draggable: false });
-    p.wait.then((good) => {
-      if (!good) return fail(img);
-      img.addEventListener("load", () => img.classList.add("in"), { once: true });
-      img.addEventListener("error", () => fail(img), { once: true });
-      img.decoding = "async";
-      img.src = p.url;
-    });
+    const start = () => {
+      const request = loadPic(src, attrs?.fetchPriority);
+      request.wait.then((good) => {
+        if (!good) return fail(img);
+        img.addEventListener("load", () => img.classList.add("in"), { once: true });
+        img.addEventListener("error", () => fail(img), { once: true });
+        img.decoding = "async";
+        img.src = request.url;
+      });
+    };
+    if (attrs?.loading === "lazy" && coverObserver && !p) pendingCovers.set(img, start);
+    else start();
     return img;
   }
   const pic = (src, attrs, onFail) => artImg("img.lx-art-pic", src, attrs, onFail);
@@ -208,7 +233,7 @@
     const bare = kind === "banner" || (kind === "capsule" && src && NAMED_COVERS.has(art));
     if (src) {
       box.classList.add("lx-art-has-pic");
-      box.append(pic(src, kind === "hero" ? { fetchPriority: "high" } : {}, (img) => {
+      box.append(pic(src, kind === "hero" ? { fetchPriority: "high" } : kind === "capsule" ? { loading: "lazy" } : {}, (img) => {
         box.classList.remove("lx-art-has-pic");
         img.remove();
         if (bare && kind !== "banner") box.append(name());
@@ -237,20 +262,33 @@
     const games = (core.boot?.games || []).filter((g) => g.path && GAME_FILE[g.id]);
     return games.length > 0 && games.every((g) => installed.get(g.id) === false);
   }
+  // One cache directory listing replaces a browser round trip per absent game.
+  const cacheDirectory = async () => {
+    try { return new Set(await caches.keys()); } catch { return null; }
+  };
+  function installedBuild(id, names) {
+    const metadata = id === "minecraft" ? "mcweb-dev-build-v1" : id + "-meta";
+    if (names && !names.has(metadata)) return false;
+    return BUILDS?.installed(id);
+  }
+  let installScan = 0;
   async function checkInstalls() {
     if (!globalThis.caches || !BUILDS) return;
     const none = screen === "app" && noGamesLoaded();
+    const scan = ++installScan;
+    const names = await cacheDirectory();
     let changed = false;
     await Promise.all(Object.keys(GAME_FILE).map(async (id) => {
-      const have = await BUILDS.installed(id);
+      const have = await installedBuild(id, names);
+      if (scan !== installScan) return;
       if (have !== undefined && installed.get(id) !== have) { installed.set(id, have); changed = true; }
     }));
-    if (!changed) return;
+    if (!changed || scan !== installScan) return;
     try { localStorage.setItem(INSTALLED_KEY, JSON.stringify(Object.fromEntries(installed))); } catch {}
     if (screen === "app" && noGamesLoaded() !== none && !document.activeElement?.matches?.("input, textarea, [contenteditable]")) return void render(); // the tabs move
     if (screen === "app" && route().page === "library") quietRender(true);
   }
-  const installsChecked = checkInstalls();
+  checkInstalls();
   addEventListener("pageshow", (e) => { if (e.persisted) { checkInstalls(); checkHosted(); } });
   // Games whose file the site hosts (functions/api/files/, with their makers' permission): Install and
   // Update open the game page with #install, which downloads it from the site straight away.
@@ -295,11 +333,19 @@
       };
     }).then((done) => checkPartial().then(() => done));
   }
-  async function checkHosted() {
+  let hostedRequest = null, hostedCheckedAt = -Infinity;
+  function checkHosted(force = false) {
+    if (hostedRequest) return hostedRequest;
+    if (!force && performance.now() - hostedCheckedAt < 5000) return Promise.resolve();
+    hostedRequest = fetchHosted().finally(() => { hostedRequest = null; });
+    return hostedRequest;
+  }
+  async function fetchHosted() {
     try {
       const res = await fetch("/api/files/index.json", { credentials: "same-origin", cache: "no-store" });
       if (!res.ok) return;
       const games = (await res.json())?.games || {};
+      hostedCheckedAt = performance.now();
       const ids = Object.keys(games).sort();
       const sizes = Object.fromEntries(ids.map((id) => [id, games[id]?.size || 0]));
       if (ids.join() === [...hosted].sort().join() && JSON.stringify(sizes) === JSON.stringify(hostedSize)) return;
@@ -309,7 +355,6 @@
       if (screen === "app" && route().page === "library") quietRender(true);
     } catch {}
   }
-  checkHosted();
   checkPartial();
   // (the same words everywhere: the Classic line, and the console layouts' line under the name)
   const resumable = (id) => hosted.has(id) && !!partial[id];
@@ -403,7 +448,7 @@
     if (!hosted.has(game.id)) {
       if (startInstall.checking) return;
       startInstall.checking = true;
-      checkHosted().finally(() => { startInstall.checking = false; if (hosted.has(game.id)) startInstall(game, trigger); else loadFileSheet(game, trigger); });
+      checkHosted(true).finally(() => { startInstall.checking = false; if (hosted.has(game.id)) startInstall(game, trigger); else loadFileSheet(game, trigger); });
       return;
     }
     // (no "not much space left" check: the browser's free-space number is wrong too often,
@@ -650,15 +695,13 @@
     const bar = h("header.lx-top");
     const nav = h("nav.lx-nav");
     // (each tab has an icon: a phone shows the tabs as a bar along the bottom, icon over word)
-    const TAB_ICONS = { tutorial: "play", library: "library", social: "chat", feedback: "megaphone", settings: "settings", admin: "shield", streaming: "play", intelligence: "chat", donations: "heart" };
+    const TAB_ICONS = { tutorial: "play", library: "library", social: "chat", feedback: "megaphone", settings: "settings", admin: "shield", streaming: "play" };
     // (Library and Social are the two words; on a computer the rest are round icons at the right,
     // like the console layouts' top bar: .lx-nav-tool. A phone's bottom bar shows them all alike.)
     const tab = (id, label, badge, tool) => nav.append(h("a.lx-nav-item" + (tool ? ".lx-nav-tool" : "") + (r.page === id ? ".on" : ""), { href: `#/${id}`, "aria-current": r.page === id ? "page" : null, title: tool ? label : null },
       h("span.lx-nav-ic", null, S.icon(TAB_ICONS[id], 20)), h("span.lx-nav-label", { text: label }), badge ? h("span.ls-pill.inline", { text: String(badge) }) : null));
     tab("library", "Library");
     tab("social", "Social", core.unreadTotal());
-    if (core.boot.intelligence) tab("intelligence", "Intelligence");
-    tab("donations", "Donations", 0, true);
     // (Streaming, Storage, Downloads and Backups are apps: in the library's left list, under Home)
     tab("tutorial", "Tutorial", 0, true);
     tab("feedback", "Feedback", core.boot.feedbackUnread || 0, true);
@@ -879,11 +922,10 @@
       playStats();
       // (The Sequel's page: its own data, not the game page's)
       if (id === "horizon" && rest[1] === "sequel" && SQ) { if (rest[2] === "chronicle" && SQ.prefetchChronicle) SQ.prefetchChronicle(); else SQ.prefetch(); }
-      else if (id) {
+      else if (id && id !== "all" && rest[1] !== "sequel" && rest[1] !== "leaderboard") {
         gameStats(id);
         if (!rest[1]) core.api("patch_notes", { game: id }).then((data) => { if (!notesCache.has(id)) notesCache.set(id, { ...data, at: Date.now() }); }, () => {});
-      } else {
-        feedData();
+      } else if (document.documentElement.classList.contains("lx-cx")) {
         let me = null;
         try { me = localStorage.getItem(ME_KEY); } catch {}
         if (me) profileData(me);
@@ -921,11 +963,13 @@
   const countdown = (sel, game, short, prefix = "") => h(`${sel}.lx-countdown`, { "data-unlocks": game.unlocks, "data-short": short ? "1" : "", "data-prefix": prefix,
     text: prefix + untilText(game.unlocks - serverNow(), short), title: `Unlocks ${new Date(game.unlocks).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}` });
   setInterval(() => {
+    if (document.hidden || !core.boot) return;
     let due = false;
     for (const el of document.querySelectorAll(".lx-countdown")) {
       const left = Number(el.dataset.unlocks) - serverNow();
       if (left <= 0) due = true;
-      el.textContent = el.dataset.prefix + untilText(left, !!el.dataset.short);
+      const text = el.dataset.prefix + untilText(left, !!el.dataset.short);
+      if (el.textContent !== text) el.textContent = text;
     }
     // Time's up: ask the server again (every few seconds until it agrees), then say which games opened.
     if (!due || Date.now() < unlockCheck) return;
@@ -940,7 +984,18 @@
   // Placeholder people (a face and two lines), the shape of the friend and activity rows they stand in for.
   const personSkel = (n, cls = "") => Array.from({ length: n }, () => h("div.lx-skel-person" + cls, { "aria-hidden": "true" }, skel(".lx-skel-avc"),
     h("div.lx-skel-lines", null, skel(".lx-skel-ln"), skel(".lx-skel-ln.short")), cls === ".feed" ? skel(".lx-skel-sq") : null));
-  const gameById = (id) => core.boot.games.find((g) => g.id === id);
+  // Boot refreshes replace the games array. Keep one index for each snapshot.
+  const gameIndexes = new WeakMap();
+  function gameById(id) {
+    const games = core.boot?.games;
+    if (!games) return;
+    let index = gameIndexes.get(games);
+    if (!index) {
+      index = new Map(games.map((game) => [game.id, game]));
+      gameIndexes.set(games, index);
+    }
+    return index.get(id);
+  }
   const rise = (el, i = 0) => { el.classList.add("lx-rise"); el.style.setProperty("--i", i); return el; };
   // Settings, Admin and Feedback load their own parts: what arrives where its
   // placeholder stood fades up, a few rows at a time (lx-in). from: only the
@@ -975,6 +1030,7 @@
   function liven() {
     if (screen !== "app" || calm.matches || app.querySelector(".cxg")) return;
     const bottom = innerHeight + 40;
+    const visible = [];
     for (const [kind, sel] of LIVEN) {
       app.querySelectorAll(sel).forEach((el, i) => {
         const key = `${kind}:${i}`;
@@ -985,22 +1041,26 @@
         if (!r.width && !r.height) return; // (hidden: wait till it shows)
         livened.add(key);
         if (r.top > bottom || r.bottom < 0) return;
-        try {
-          if (kind === "count") countUp(el);
-          else if (kind === "bar") el.animate([{ transform: "scaleX(0)", transformOrigin: "0 50%" }, { transform: "scaleX(1)", transformOrigin: "0 50%" }], { duration: 800, delay: 120, easing: EASE_OUT, fill: "backwards" });
-          else if (kind === "ring") el.animate([{ opacity: 0, transform: "rotate(-110deg) scale(0.86)" }, { opacity: 1, transform: "none" }], { duration: 700, easing: SPRING, fill: "backwards" });
-          else {
-            const n = [...el.parentElement.children].indexOf(el);
-            el.animate([{ opacity: 0, transform: "scale(0.6)" }, { opacity: 1, transform: "none" }], { duration: 320, delay: 140 + Math.min(n, 10) * 28, easing: SPRING, fill: "backwards" });
-          }
-        } catch {}
+        visible.push({ kind, el, right: kind === "count" && /right|end/.test(getComputedStyle(el).textAlign) });
       });
+    }
+    // Finish all geometry reads before changing text or starting animations.
+    for (const { kind, el, right } of visible) {
+      try {
+        if (kind === "count") countUp(el, right);
+        else if (kind === "bar") el.animate([{ transform: "scaleX(0)", transformOrigin: "0 50%" }, { transform: "scaleX(1)", transformOrigin: "0 50%" }], { duration: 800, delay: 120, easing: EASE_OUT, fill: "backwards" });
+        else if (kind === "ring") el.animate([{ opacity: 0, transform: "rotate(-110deg) scale(0.86)" }, { opacity: 1, transform: "none" }], { duration: 700, easing: SPRING, fill: "backwards" });
+        else {
+          const n = [...el.parentElement.children].indexOf(el);
+          el.animate([{ opacity: 0, transform: "scale(0.6)" }, { opacity: 1, transform: "none" }], { duration: 320, delay: 140 + Math.min(n, 10) * 28, easing: SPRING, fill: "backwards" });
+        }
+      } catch {}
     }
   }
   // A number counts up from 0 to what it says (its first number only: "118" of
   // "118 hrs", "1,204" of "1,204 of 1,500"), padded with figure spaces so the
   // line keeps its width. Its own words are put back at the end, whatever happens.
-  function countUp(el) {
+  function countUp(el, right) {
     const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
     let node;
     while ((node = walk.nextNode()) && !/\d/.test(node.data));
@@ -1012,9 +1072,9 @@
     const places = m[2] ? m[2].length - 1 : 0;
     const grouped = m[1].includes(",");
     const head = text.slice(0, m.index), tail = text.slice(m.index + m[0].length);
-    const right = /right|end/.test(getComputedStyle(el).textAlign);
+    const formatter = grouped && new Intl.NumberFormat("en-US", { minimumFractionDigits: places, maximumFractionDigits: places });
     const show = (v) => {
-      const s = grouped ? v.toLocaleString("en-US", { minimumFractionDigits: places, maximumFractionDigits: places }) : v.toFixed(places);
+      const s = formatter ? formatter.format(v) : v.toFixed(places);
       return right ? s.padStart(m[0].length, " ") : s.padEnd(m[0].length, " ");
     };
     const t0 = performance.now(), ms = 750;
@@ -1023,7 +1083,8 @@
       if (!node.isConnected) return;
       const k = Math.min(1, (now - t0) / ms);
       if (k >= 1) return done();
-      node.data = head + show((1 - (1 - k) ** 3) * goal) + tail;
+      const next = head + show((1 - (1 - k) ** 3) * goal) + tail;
+      if (node.data !== next) node.data = next;
       requestAnimationFrame(step);
     };
     node.data = head + show(0) + tail;
@@ -1261,6 +1322,7 @@
   const PICK_KEY = "lx-group-pick";
   const picks = (() => { try { const v = JSON.parse(localStorage.getItem(PICK_KEY)); return v && typeof v === "object" && !Array.isArray(v) ? v : {}; } catch { return {}; } })();
   /** The group's games this player can see (the boot list already leaves out hidden ones), in the group's order. */
+  const groupsByGame = new Map(GROUPS.flatMap((group) => group.members.map((id) => [id, group])));
   const groupGames = (grp) => grp.members.map(gameById).filter(Boolean);
   /** The group a game is listed under: only while at least two of its games are visible. */
   // A group with art of its own (the FNAF Collection) shows it, with the group's name, wherever the group is one entry.
@@ -1278,7 +1340,7 @@
       return [[groupArt(g, grp), `${grp.title} · ${mine.length} ${grp.unit}`]];
     });
   };
-  const groupOf = (id) => { const grp = GROUPS.find((x) => x.members.includes(id)); return grp && groupGames(grp).length > 1 ? grp : null; };
+  const groupOf = (id) => { const grp = groupsByGame.get(id); return grp && groupGames(grp).length > 1 ? grp : null; };
   /** The game picked in the group's dropdown, or null (nothing picked yet, or it can't be seen any more). */
   const pickedIn = (grp) => (grp.members.includes(picks[grp.id]) && gameById(picks[grp.id])) || null;
   function setPick(grp, id) {
@@ -1304,7 +1366,8 @@
   }
   // (the library lists games A to Z by what the list shows: the group's title or the game's name)
   const entryTitle = ([g, grp]) => (grp ? grp.title : g.name) || "";
-  const byTitle = (list) => [...list].sort((a, b) => entryTitle(a).localeCompare(entryTitle(b), undefined, { sensitivity: "base", numeric: true }));
+  const titleOrder = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
+  const byTitle = (list) => [...list].sort((a, b) => titleOrder.compare(entryTitle(a), entryTitle(b)));
   // How the library lists its games (the libSort pref, on the account): Classic's side list and the
   // consoles' library page. A to Z unless picked. Games with nothing to rank by follow, A to Z.
   const LIB_SORTS = [["az", "A to Z"], ["recent", "Recently played"], ["mine", "Most played by you"], ["site", "Most played by everyone"], ["week", "Popular this week"]];
@@ -1325,7 +1388,8 @@
     return scored.sort((a, b) => (b.s - a.s) || (a.i - b.i)).map((x) => x.item);
   }
   // (byTitle for any list: [game, group] entries, or the consoles' entries, which carry a title)
-  const byTitleOf = (list) => [...list].sort((a, b) => (Array.isArray(a) ? entryTitle(a) : a.title).localeCompare(Array.isArray(b) ? entryTitle(b) : b.title, undefined, { sensitivity: "base", numeric: true }));
+  const byTitleOf = (list) => [...list].sort((a, b) => titleOrder.compare(
+    Array.isArray(a) ? entryTitle(a) : a.title, Array.isArray(b) ? entryTitle(b) : b.title));
   /** The sort menu, opened from `anchor` (Classic's side list). */
   function libSortMenu(anchor) {
     const box = h("div.ls-menu.static", { role: "menu", "aria-label": "Sort games" });
@@ -1448,7 +1512,7 @@
     const side = h("aside.lx-lib-side");
     // "/" jumps here from anywhere in the library (see the keydown below); Esc clears it.
     const search = h("input.ls-input.lx-search", { type: "search", placeholder: "Search games", "aria-label": "Search games", value: libQuery, spellcheck: false,
-      oninput: (e) => { libQuery = e.target.value; paintList(); },
+      oninput: (e) => { libQuery = e.target.value; paintList(); list.scrollTo(0, 0); },
       onkeydown: (e) => { if (e.key === "Escape" && search.value) { e.preventDefault(); e.stopPropagation(); search.value = libQuery = ""; paintList(); } } });
     const list = h("div.lx-lib-list", { role: "navigation", "aria-label": "Games" });
     // A game's tags go on a line under its name, so the name keeps the row's width.
@@ -1468,8 +1532,9 @@
       one?.rebuild ? rebuildTag("lx-test-tag") : null].filter(Boolean);
       // While searching, the part of the name that matches is lit.
       const title = grp ? grp.title : g.name;
-      const at = libQuery ? title.toLowerCase().indexOf(libQuery.toLowerCase()) : -1;
-      const name = at < 0 ? title : [title.slice(0, at), h("mark.lx-hit", { text: title.slice(at, at + libQuery.length) }), title.slice(at + libQuery.length)];
+      const query = libQuery.trim();
+      const at = query ? title.toLowerCase().indexOf(query.toLowerCase()) : -1;
+      const name = at < 0 ? title : [title.slice(0, at), h("mark.lx-hit", { text: title.slice(at, at + query.length) }), title.slice(at + query.length)];
       const on = grp ? grp === openGroup : g.id === selectedId;
       return h("a.lx-lib-row" + (on ? ".on" : "") + (of.every((x) => !x.path) ? ".dim" : of.every((x) => !x.path || installed.get(x.id) === false) ? ".off" : ""), { href: grp ? groupHref(grp) : `#/library/${g.id}` },
         artFor(groupArt(g, grp), "icon"),
@@ -1478,16 +1543,22 @@
     };
     // (a group is found by its title, its games' names and their dropdown labels)
     const entryNames = ([g, grp]) => (grp ? [grp.title, ...groupGames(grp).flatMap((x) => [x.name, grp.labels?.[x.id] || ""])] : [g.name]);
+    const portIds = new Set((globalThis.LauncherExternalApps || []).filter((app) => app.port).map((app) => app.id));
+    const idsOf = ([g, grp]) => (grp ? groupGames(grp).map((x) => x.id) : [g.id]);
+    const sortKey = libSortKey();
+    const entries = libSorted(libEntries(games.filter((g) => !portIds.has(g.id))), idsOf, sortKey);
+    const names = new Map(entries.map((e) => [e, entryNames(e).map((name) => name.toLowerCase())]));
+    const my = new Map((stats?.games || []).map((s) => [s.game, s]));
+    const site = sortKey === "site" || sortKey === "week" ? siteHours() || {} : null;
     const paintList = () => {
-      const q = libQuery.toLowerCase();
+      const q = libQuery.trim().toLowerCase();
       list.replaceChildren(h("a.lx-lib-row.lx-lib-home" + (home ? ".on" : ""), { href: "#/library" }, h("span.lx-lib-home-ic", null, S.icon("home", 18)), h("span.ls-grow", { text: "Home" })));
       // (the apps, under Home: Storage, Streaming, and the two that open in a new tab; hidden while searching)
       if (!q) {
         const appRow = ([href, icon, label, ext]) => h("a.lx-lib-row.lx-lib-home.lx-lib-app", { href, ...(ext ? { target: "_blank", rel: "noopener noreferrer" } : {}) },
           h("span.lx-lib-home-ic", null, S.icon(icon, 18)), h("span.ls-grow", { text: label }), ext ? h("span.lx-lib-app-ext", null, S.icon("external", 13)) : null);
         const appsHere = [["#/settings/storage", "drive", "Storage"],
-          core.boot.intelligence ? ["#/intelligence", "chat", "Intelligence"] : null,
-          ["#/donations", "heart", "Donations"], core.boot.streaming?.allowed ? ["#/streaming", "screenShare", "Streaming"] : null,
+          core.boot.streaming?.allowed ? ["#/streaming", "screenShare", "Streaming"] : null,
           ["#/social/lfg", "userPlus", "Looking for Group"], ["#/collections", "library", "Collections"], ["#/hosting", "mcserver", "Server Hosting"],
           core.boot.site.downloads ? [core.boot.site.downloads, "download", "Downloads", true] : null, core.boot.site.backups ? [core.boot.site.backups, "folder", "Backups", true] : null,
           ...(globalThis.LauncherExternalApps || []).flatMap(app => {
@@ -1497,20 +1568,15 @@
           })].filter(Boolean);
         list.append(h("div.ls-sect", { text: "Apps" }), ...appsHere.map(appRow));
       }
-      const isApp = g => (globalThis.LauncherExternalApps || []).some(app => app.port && app.id === g.id);
-      // (one list, in the order picked with the sort button: A to Z, recently played, most hours...)
-      const sortKey = libSortKey();
-      const idsOf = ([g, grp]) => (grp ? groupGames(grp).map((x) => x.id) : [g.id]);
-      const shown = libSorted(libEntries(games.filter(g => !isApp(g))), idsOf, sortKey).filter((e) => entryNames(e).some((n) => n.toLowerCase().includes(q)));
+      const shown = q ? entries.filter((e) => names.get(e).some((name) => name.includes(q))) : entries;
       // (a countEach group, the FNAF Collection, counts as each of its games, like "Your games")
       const count = shown.reduce((n, [, grp]) => n + (grp?.countEach ? groupGames(grp).length : 1), 0);
       const sortBtn = h("button.ls-sect-btn.lx-lib-sort" + (sortKey !== "az" ? ".on" : ""), { type: "button", title: `Sort: ${libSortLabel(sortKey)}`, "aria-label": `Sort games (now ${libSortLabel(sortKey)})`, "aria-haspopup": "menu",
         onclick: (e) => libSortMenu(e.currentTarget) }, S.icon("sort", 15));
       list.append(h("div.ls-sect.lx-lib-sect", null, h("span.ls-grow", { text: `Games (${count})` }), sortKey !== "az" ? h("span.lx-lib-sort-name", { text: libSortLabel(sortKey) }) : null, sortBtn));
       // (sorted by time: each game's hours on its row; by recently played: how long ago)
-      const my = new Map((stats?.games || []).map((s) => [s.game, s]));
-      const site = siteHours() || {};
       const sideNote = (e) => {
+        if (sortKey === "az") return null;
         const ids = idsOf(e);
         if (sortKey === "mine") { const ms = ids.reduce((n, id) => n + (my.get(id)?.ms || 0), 0); return ms >= 60_000 ? hours(ms) : null; }
         if (sortKey === "site" || sortKey === "week") { const ms = ids.reduce((n, id) => n + ((sortKey === "week" ? site[id]?.week : site[id]?.ms) || 0), 0); return ms >= 60_000 ? hours(ms) : null; }
@@ -1547,11 +1613,18 @@
     // (A to Z, like the side list: the user wants every game list alphabetical)
     // (Classic home, cleaned up 2026-12-01: no filter chips here, so none can quietly hide games)
     const order = byTitle(libEntries(games));
-    const timeOf = (g, grp) => {
-      if (!grp) return played.find((x) => x.g.id === g.id)?.s;
-      const all = played.filter((x) => x.s && groupOf(x.g.id) === grp).map((x) => x.s);
-      return all.length ? { ms: all.reduce((n, s) => n + (s.ms || 0), 0), last: Math.max(...all.map((s) => s.last || 0)) } : undefined;
-    };
+    const gameTimes = new Map(), groupTimes = new Map();
+    for (const { g, s } of played) {
+      if (!s) continue;
+      gameTimes.set(g.id, s);
+      const group = groupOf(g.id);
+      if (!group) continue;
+      const total = groupTimes.get(group) || { ms: 0, last: 0 };
+      total.ms += s.ms || 0;
+      total.last = Math.max(total.last, s.last || 0);
+      groupTimes.set(group, total);
+    }
+    const timeOf = (g, grp) => grp ? groupTimes.get(grp) : gameTimes.get(g.id);
     const shelf = h("div.lx-shelf");
     order.forEach(([g, grp], i) => shelf.append(rise(capsule(g, timeOf(g, grp), stats, grp), Math.min(i + 1, 9))));
     // Recently played: the games after the one in Continue playing, newest first (up to 5).
@@ -1794,7 +1867,10 @@
       const q = search.value.trim().toLowerCase();
       const visible = cards.filter((a) => (filter === "all" || a.unlocked === (filter === "unlocked")) && a.terms.includes(q));
       list.replaceChildren(...visible.map(({ card }) => card));
-      if (!visible.length) list.append(h("p", { role: "status", text: "No matching achievements." }));
+      if (!visible.length) {
+        list.append(h("p", { role: "status", text: "No matching achievements." }));
+        if (q) list.append(btn("cxg-chip", "Clear search", () => { search.value = ""; paint(); search.focus(); }));
+      }
     }
     paint();
     return h("div.cxg-ach-view", null, h("div.cxg-ach-tools", null, ...filters, search), list);
@@ -1804,13 +1880,13 @@
     const board = boardOf(game.id);
     if (!board) return h("p", { text: "No leaderboard for this game." });
     const data = boardData(game.id);
-    const err = !data && loadError("board:" + game.id);
-    if (err) return errorState("Couldn't load the leaderboard", err, retryLoad("board:" + game.id));
+    const err = !data && loadError(boardKey(game.id));
+    if (err) return errorState("Couldn't load the leaderboard", err, retryLoad(boardKey(game.id)));
     if (!data) return h("p", { role: "status", text: "Loading leaderboard…" });
-    return h("div.cxg-board.cxg-panel", null, h("h2", { text: board.title }),
+    return h("div.cxg-board.cxg-panel", null, h("h2", { text: board.title }), boardPicker(game.id),
       myBoardLine(game, data), data.top?.length
         ? h("div.cxg-ranks", null, ...data.top.map((r) => boardRow(game, r, { big: true, mod: canModerate() })))
-        : h("p", { text: board.empty }));
+        : h("p", { text: board.empty }), moreScores(game.id, data));
   }
 
   function consoleGame(game, stats, grp, requestedTab) {
@@ -2221,9 +2297,15 @@
   }
 
   // Every achievement of a game, Steam-style: unlocked first, then by rarity.
+  let achievementGame;
   let achFilter = "all";
   let achQuery = "";
   function achievementsView(game) {
+    if (achievementGame !== game.id) {
+      achievementGame = game.id;
+      achFilter = "all";
+      achQuery = "";
+    }
     const main = h("section.lx-lib-main");
     const gs = gameStats(game.id);
     main.append(h("div.lx-hero.lx-hero-slim", null, artFor(game, "banner")));
@@ -2262,7 +2344,7 @@
     const seg = h("div.ls-seg", null, ...[["all", "All"], ["got", "Unlocked"], ["locked", "Locked"]].map(([k, l]) =>
       btn("ls-seg-btn" + (achFilter === k ? ".on" : ""), [l, h("span.lx-seg-n", { text: String(counts[k]) })], () => { achFilter = k; render(); })));
     // Typing filters the list in place (a full repaint would take the focus away).
-    const search = h("input.ls-input.lx-ach-search", { type: "search", placeholder: "Search achievements", value: achQuery, oninput: (e) => { achQuery = e.target.value; paint(false); } });
+    const search = h("input.ls-input.lx-ach-search", { type: "search", placeholder: "Search achievements", "aria-label": "Search achievements", value: achQuery, oninput: (e) => { achQuery = e.target.value; paint(false); } });
     pane.append(h("div.lx-ach-tools", null, seg, h("span.ls-grow"), search));
     const list = h("div.lx-ach-list");
     pane.append(list);
@@ -2293,6 +2375,11 @@
       if (!list.children.length) list.append(q ? emptyState("search", `No achievements match "${achQuery.trim()}"`, "Try another word, or clear the search.")
         : achFilter === "got" ? emptyState("lock", "None unlocked yet", `Play ${game.name} and they show up here as you get them.`)
         : emptyState("trophy", "You've unlocked every one", "Nothing left to get. Well played!"));
+      if (!i && q) list.append(btn("ls-btn.grey", "Clear search", () => {
+        search.value = achQuery = "";
+        paint(false);
+        search.focus();
+      }));
     };
     paint(true);
     return main;
@@ -2327,23 +2414,85 @@
   BOARDS.badpiggies = { title: "Most stars", api: "scores_board", body: { game: "badpiggies" }, about: "stars from every level, added up",
     score: (r) => `${r.score.toLocaleString()} star${r.score === 1 ? "" : "s"}`, sub: () => "Stars from every level",
     none: "Earn a star to get on the board.", empty: "No one has earned a star yet. Be the first." };
-  // The casino games (server/casino.js): free-chip winnings, from the table results.
-  for (const id of ["blackjack", "holdem", "roulette"]) {
-    BOARDS[id] = { title: "Total winnings", api: "casino_board", body: { game: id, by: "net" }, about: "chips won minus chips bet, over every round",
-      score: (r) => `${r.score < 0 ? "-" : ""}${Math.abs(r.score).toLocaleString()} chips`, sub: (r) => `${(r.hands || 0).toLocaleString()} round${r.hands === 1 ? "" : "s"} played`,
-      none: "Play a round to get on the board.", empty: "No one has played yet. Be the first." };
+  const casinoMetrics = {
+    net: ["Total winnings", "chips won minus chips bet"],
+    best: ["Biggest win", "largest single win"],
+    wins: ["Rounds won", "number of winning rounds"],
+    chips: ["Chips", "regular wallet across all casino games"],
+  };
+  function casinoBoard(game, by, unlimited) {
+    const [title, about] = casinoMetrics[by];
+    return { title, about, api: "casino_board", body: { game, by, unlimited },
+      score: (r) => BigInt(r.score).toLocaleString() + (by === "wins" ? (r.score === 1 ? " win" : " wins") : " chips"),
+      sub: (r) => by === "chips" ? "" : r.hands.toLocaleString() + (r.hands === 1 ? " round played" : " rounds played"),
+      none: by === "chips" ? "Open the regular casino to get a wallet." : "Play a round to get on the board.",
+      empty: "No results on this board yet." };
+  }
+  for (const id of ["blackjack", "holdem", "roulette"]) BOARDS[id] = casinoBoard(id, "net", false);
+  function boardPicker(id) {
+    const { api, body } = BOARDS[id];
+    if (api !== "casino_board") return null;
+    const choose = (by, unlimited) => {
+      BOARDS[id] = casinoBoard(id, by, unlimited);
+      render();
+    };
+    return h("div.lx-casino-picker", null,
+      h("select.ls-input", { "aria-label": "Casino leaderboard mode", onchange: (e) =>
+        choose(body.by === "chips" ? "net" : body.by, e.target.value === "Unlimited") },
+        ...["Regular", "Unlimited"].map((label) => h("option", { value: label, selected: body.unlimited === (label === "Unlimited"), text: label }))),
+      h("select.ls-input", { "aria-label": "Rank players by", onchange: (e) => choose(e.target.value, body.unlimited) },
+        ...Object.entries(casinoMetrics).filter(([key]) => !body.unlimited || key !== "chips")
+          .map(([key, [label]]) => h("option", { value: key, selected: key === body.by, text: label }))));
   }
   const boardOf = (id) => BOARDS[id] || null;
-  const boardData = (id) => (BOARDS[id] ? cached("board:" + id, () => core.api(BOARDS[id].api, BOARDS[id].body)) : null);
+  function boardKey(id) {
+    const b = BOARDS[id];
+    return "board:" + id + (b?.api === "casino_board" ? ":" + b.body.unlimited + ":" + b.body.by : "");
+  }
+  function boardData(id) {
+    const b = BOARDS[id];
+    return b ? cached(boardKey(id), () => core.api(b.api, b.body)) : null;
+  }
+  function moreScores(id, data) {
+    if (!data.more || BOARDS[id].api !== "casino_board") return null;
+    const key = boardKey(id), board = BOARDS[id];
+    return btn("ls-btn.grey", "Show more", async (event) => {
+      if (data.loading) return;
+      const button = event.currentTarget;
+      data.loading = button.disabled = true;
+      button.textContent = "Loading…";
+      try {
+        const next = await core.api(board.api, { ...board.body, offset: data.top.length });
+        if (cache.get(key)?.data !== data) return;
+        data.top.push(...next.top);
+        data.more = next.more;
+        if (key === boardKey(id)) render();
+      } catch (e) { toast(e.message, true); }
+      finally {
+        data.loading = button.disabled = false;
+        button.textContent = "Show more";
+      }
+    });
+  }
   /** For the console's card: what's loaded already (and starts the load). */
   const peekBoard = (id) => boardData(id);
   const canModerate = () => core.boot?.admin === "all" || (Array.isArray(core.boot?.admin) && core.boot.admin.includes("leaderboards"));
   async function removeFromBoard(game, name) {
     const b = BOARDS[game.id];
+    if (b.api === "casino_board") {
+      const { unlimited } = b.body;
+      if (!(await S.manage.confirm(`Remove ${name}'s results?`, `Clears all ${unlimited ? "Unlimited" : "Regular"} ${game.name} scores for this player.`, { ok: "Remove", danger: true }))) return;
+      try {
+        await core.api("casino_remove_score", { game: game.id, name, unlimited });
+        dropCache(`board:${game.id}:${unlimited}:`);
+        render();
+      } catch (e) { toast(e.message, true); }
+      return;
+    }
     if (!(await S.manage.confirm(`Take ${name} off ${b.title}?`, "Their score comes off the board. They get back on by playing again.", { ok: "Remove", danger: true }))) return;
     try {
       const data = await core.api("admin_times_remove", { game: game.id, name });
-      cache.set("board:" + game.id, { data, until: Date.now() + STATS_TTL_MS, busy: false, error: null, fails: 0 });
+      cache.set(boardKey(game.id), { data, until: Date.now() + STATS_TTL_MS, busy: false, error: null, fails: 0 });
       toast(`${name} is off the board.`);
       render();
     } catch (e) { toast(e.message, true); }
@@ -2355,26 +2504,28 @@
       h("span.lx-lb-rank", { text: String(r.rank) }),
       profileLink(r.name, avatar({ name: r.name, avatar: r.avatar }, big ? 36 : 30)),
       h("div.ls-grow.ls-ell", null, h("div.ls-ell", null, profileLink(r.name, h("b", { text: S.shownEl ? S.shownEl(r.name) : r.name })), me ? h("span.lx-lb-you", { text: "You" }) : null),
-        big && b.sub(r) ? h("div.ls-sub.ls-ell", { text: b.sub(r) + (r.at ? ` · best on ${dayText(r.at)}` : "") }) : null),
+        big && b.sub(r) ? h("div.ls-sub.ls-ell", { text: b.sub(r) + (r.at && (b.api !== "casino_board" || b.body.by === "best") ? ` · best on ${dayText(r.at)}` : "") }) : null),
       h("span.lx-lb-score", { text: b.score(r) }),
-      mod ? btn("ls-btn.small.grey", "Remove", () => removeFromBoard(game, r.name)) : null);
+      (b.api === "casino_board" ? big && core.boot?.me?.id === 1 && b.body.by !== "chips" : mod) ? btn("ls-btn.small.grey", "Remove", () => removeFromBoard(game, r.name)) : null);
   }
   const myBoardLine = (game, data) => {
     const b = BOARDS[game.id], mine = data?.me;
     return mine ? h("div.lx-lb-mine", null, h("span.lx-lb-mine-rank", null, "#", h("b", { text: String(mine.rank) })),
-      h("div.ls-grow", null, h("div.ls-sub", { text: "Your best" }), h("b.lx-lb-mine-score", { text: b.score(mine) })))
+      h("div.ls-grow", null, h("div.ls-sub", { text: b.api === "casino_board" ? "Your score" : "Your best" }), h("b.lx-lb-mine-score", { text: b.score(mine) })))
       : h("div.lx-lb-mine.none", null, S.icon("trophy", 18), h("span", { text: b.none }));
   };
   /** The game view's card: your place and the top five, with View all. */
   function boardCard(game) {
     const b = BOARDS[game.id];
     const data = boardData(game.id);
-    const err = !data && loadError("board:" + game.id);
+    const err = !data && loadError(boardKey(game.id));
     const card = h("div.lx-card.lx-lb-card", null, h("div.lx-card-head", null, h("h3", null, S.icon("crown", 18), b.title), h("span.ls-grow"),
       h("a.ls-btn.small.grey", { href: `#/library/${game.id}/leaderboard` }, "View all")));
     const body = filled("lb:" + game.id, !data && !err, h("div.lx-rows"));
+    const picker = boardPicker(game.id);
+    if (picker) card.append(picker);
     card.append(body);
-    if (err) { body.append(errorState("Couldn't load the leaderboard", err, retryLoad("board:" + game.id))); return card; }
+    if (err) { body.append(errorState("Couldn't load the leaderboard", err, retryLoad(boardKey(game.id)))); return card; }
     if (!data) { body.append(...personSkel(5)); return card; }
     if (core.boot?.me) body.append(myBoardLine(game, data));
     if (!data.top?.length) body.append(emptyState("crown", "Nobody yet", b.empty));
@@ -2389,15 +2540,17 @@
     const pane = h("div.lx-ach-page.lx-lb-page");
     main.append(pane);
     pane.append(h("a.lx-back", { href: `#/library/${game.id}` }, S.icon("chevronLeft", 16), game.name));
+    const picker = boardPicker(game.id);
+    if (picker) pane.append(picker);
     const data = boardData(game.id);
-    const err = !data && loadError("board:" + game.id);
-    if (err) { pane.append(errorState("Couldn't load the leaderboard", err, retryLoad("board:" + game.id))); return main; }
+    const err = !data && loadError(boardKey(game.id));
+    if (err) { pane.append(errorState("Couldn't load the leaderboard", err, retryLoad(boardKey(game.id)))); return main; }
     if (!data) { pane.append(h("div.lx-card", { "aria-busy": "true" }, ...personSkel(8))); return main; }
     const top = data.top || [];
     pane.append(h("div.lx-lb-hero", null,
       h("div.ls-grow", null, h("div.lx-ach-hero-game", null, artFor(game, "icon"), h("span", { text: game.name })),
         h("h2", { text: b.title }),
-        h("div.ls-sub", { text: top.length ? `${top.length.toLocaleString()} player${top.length === 1 ? "" : "s"} on the board · ${b.about}` : b.empty })),
+        h("div.ls-sub", { text: top.length ? `${top.length.toLocaleString()}${data.more ? "+" : ""} player${top.length === 1 ? "" : "s"} on the board · ${b.about}` : b.empty })),
       core.boot?.me ? myBoardLine(game, data) : null));
     if (top.length) {
       // The top three stand on a podium; everyone after them in a list.
@@ -2407,6 +2560,8 @@
           h("span.lx-lb-score", { text: b.score(r) }),
           h("div.lx-lb-block", null, h("span", { text: String(r.rank) })))));
       pane.append(podium, h("div.lx-card.lx-lb-list", null, h("div.lx-rows", null, ...top.map((r) => boardRow(game, r, { big: true, mod: canModerate() })))));
+      const more = moreScores(game.id, data);
+      if (more) pane.append(more);
     }
     return main;
   }
@@ -3466,29 +3621,86 @@
     const meter = h("div.lx-meter", null, h("span"));
     let stream = null;
     let timer = null;
+    let ctx = null;
+    const stop = () => {
+      clearInterval(timer);
+      removeEventListener("pagehide", stop);
+      for (const track of stream?.getTracks() || []) track.stop();
+      stream = null;
+      ctx?.close().catch(() => {});
+      ctx = null;
+      test.textContent = "Test microphone";
+      meter.firstChild.style.width = "0";
+    };
     const test = btn("ls-btn.grey", "Test microphone", async () => {
       if (stream) { stop(); return; }
+      test.disabled = true;
+      test.textContent = "Opening microphone…";
       try {
         stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-        const ctx = new AudioContext();
+        if (!meter.isConnected) return stop();
+        addEventListener("pagehide", stop, { once: true });
+        ctx = new AudioContext();
         const a = ctx.createAnalyser();
         ctx.createMediaStreamSource(stream).connect(a);
         const buf = new Uint8Array(512);
         test.textContent = "Stop test";
         timer = setInterval(() => {
-          if (!meter.isConnected) { stop(); return; }
+          if (!meter.isConnected || !stream.active) { stop(); return; }
           a.getByteTimeDomainData(buf);
           let sum = 0;
           for (const b of buf) sum += ((b - 128) / 128) ** 2;
           meter.firstChild.style.width = Math.min(100, Math.sqrt(sum / buf.length) * 400) + "%";
         }, 80);
-      } catch { toast("Couldn't open the microphone. Check the browser's site settings.", true); }
+      } catch {
+        stop();
+        if (meter.isConnected) toast("Couldn't open the microphone. Check the browser's site settings.", true);
+      } finally { test.disabled = false; }
     });
-    const stop = () => { clearInterval(timer); for (const t of stream?.getTracks() || []) t.stop(); stream = null; test.textContent = "Test microphone"; meter.firstChild.style.width = "0"; };
     pane.append(group("Microphone", "Talk and the bar moves if the browser hears you.", h("div.lx-mic", null, test, meter)));
   }
+  function quickLinkSettings() {
+    const input = h("input.ls-input", { type: "url", placeholder: "https://example.com", value: core.pref("quickLink") || "",
+      "aria-label": "Quick redirect URL", spellcheck: false, autocomplete: "off", maxLength: 2048 });
+    const status = h("div.ls-sub", { role: "status", id: "quick-link-status" });
+    input.setAttribute("aria-describedby", status.id);
+    const save = h("button.ls-btn", { type: "submit", text: "Save" });
+    const clear = btn("ls-btn.grey", "Disable", () => submit(""));
+    async function submit(value) {
+      const url = core.quickLinkURL(value);
+      if (value && !url) {
+        status.textContent = "Enter a full http:// or https:// link without a username or password.";
+        input.setAttribute("aria-invalid", "true");
+        input.focus();
+        return;
+      }
+      input.removeAttribute("aria-invalid");
+      input.disabled = save.disabled = clear.disabled = true;
+      status.textContent = "Saving…";
+      try {
+        await core.saveQuickLink(url);
+        input.value = url;
+        status.textContent = url ? "Shortcut saved." : "Shortcut disabled.";
+      } catch (error) { status.textContent = error.message; }
+      finally {
+        input.disabled = save.disabled = false;
+        clear.disabled = !core.pref("quickLink");
+      }
+    }
+    clear.disabled = !input.value;
+    input.oninput = () => {
+      input.removeAttribute("aria-invalid");
+      status.textContent = "";
+    };
+    const form = h("form.lx-inline-form.lx-quick-link", { noValidate: true, onsubmit: (event) => {
+      event.preventDefault();
+      if (!save.disabled) submit(input.value.trim());
+    } }, input, save, clear);
+    return group("Quick redirect", "Press Shift + Backslash (\\) to open this link in the current tab from the launcher or a game. Games may ask before you leave.", form, status);
+  }
   function gameSettings(pane) {
-    pane.append(paneHead("In-game", "Chat, friends and voice on top of your games."),
+    pane.append(paneHead("In-game", "Shortcuts, social controls and activity status."),
+      quickLinkSettings(),
       group("Social hotkey", null, setRow("Open social in a game", "Opens chat, friends and voice on top of the game.", keyButton("hotkey"))),
       group("Auto-away", "After this long without touching anything, you show as Away. Friends can still join your game.",
         h("div.ls-seg", { role: "radiogroup", "aria-label": "Auto-away" }, ...[5, 10, 15, 30, 0].map((m) => btn("ls-seg-btn" + (core.pref("afk") === m ? ".on" : ""), m ? `${m} min` : "Off",
@@ -3497,27 +3709,26 @@
   // ---- Storage: the games loaded in this browser, what they take, keeping them, installing from the site ----
   const sizeText = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${Math.round(n / 1e6)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`);
   async function storageInfo() {
-    const names = globalThis.caches ? await caches.keys().catch(() => []) : [];
-    const est = await navigator.storage?.estimate?.().catch(() => null);
-    const kept = await navigator.storage?.persisted?.().catch(() => null);
-    const games = [];
-    for (const g of core.boot.games || []) {
-      if (!g.path || !GAME_FILE[g.id]) continue;
+    const [names, est, kept] = await Promise.all([
+      cacheDirectory(),
+      navigator.storage?.estimate?.().catch(() => null),
+      navigator.storage?.persisted?.().catch(() => null),
+    ]);
+    const available = core.boot.games.filter((g) => g.path && GAME_FILE[g.id]);
+    const games = await Promise.all(available.map(async (g) => {
+      const have = await installedBuild(g.id, names);
       let bytes = null;
-      if (names.includes(`${g.id}-meta`)) {
+      if (have !== false && names?.has(g.id + "-meta")) {
         try {
-          const res = await (await caches.open(`${g.id}-meta`)).match(`/games/${g.id}/__install.json`);
-          const meta = res ? await res.json() : null;
-          if (meta) bytes = Number(meta.bytes) || 0;
+          const res = await caches.match("/games/" + g.id + "/__install.json", { cacheName: g.id + "-meta" });
+          if (res) bytes = Number((await res.json()).bytes) || 0;
         } catch {}
       }
-      // (the game's own install check comes first, as the library's PLAY uses (builds.js): Minecraft
-      // keeps its files in a cache not named after it, so going by cache names alone said "Not loaded")
-      const have = await BUILDS?.installed(g.id);
-      const loaded = have !== undefined ? have !== false : bytes !== null || names.some((n) => n.startsWith(`${g.id}-`) && n !== `${g.id}-meta`);
-      if (have !== undefined && installed.get(g.id) !== have) installed.set(g.id, have);
-      games.push({ g, bytes: loaded ? bytes : null, loaded });
-    }
+      const loaded = have !== undefined ? have !== false : bytes !== null ||
+        [...(names || [])].some((n) => n.startsWith(g.id + "-") && n !== g.id + "-meta");
+      if (have !== undefined) installed.set(g.id, have);
+      return { g, bytes: loaded ? bytes : null, loaded };
+    }));
     return { est, kept, games };
   }
   function storageSettings(pane) {
@@ -3603,7 +3814,7 @@
     let navKey = null;
     const paintNav = () => {
       const can = (p) => adminInfo?.head || adminInfo?.perms.includes(p);
-      const shown = { ...ADMINX?.shown(can, !!adminInfo?.head), overview: true, usage: can("view_usage"), accounts: can("view_accounts"), games: can("game_registry"), servers: can("servers"), site: adminInfo?.head || can("site_settings") || can("banner") || can("invite_codes"), feedback: can("feedback"), horizon: !!SQ && can("horizon"), tags: can("name_tags"), admins: adminInfo?.head, audit: can("view_audit") };
+      const shown = { ...ADMINX?.shown(can, !!adminInfo?.head), overview: true, usage: can("view_usage"), accounts: can("view_accounts"), games: can("game_registry"), servers: can("servers"), site: adminInfo?.head || can("site_settings") || can("banner") || can("invite_codes"), feedback: can("feedback"), horizon: can("horizon"), tags: can("name_tags"), admins: adminInfo?.head, audit: can("view_audit") };
       // (painted again only when the answer changes what it shows, so a focused row stays put)
       const key = ADMIN.filter(([id]) => shown[id]).map(([id]) => id).join();
       if (key === navKey) return;
@@ -3648,7 +3859,7 @@
   }
   const can = (p) => adminInfo?.head || adminInfo?.perms.includes(p);
   // The admin pages (other than Overview) this admin can open.
-  const adminShown = () => ({ ...ADMINX?.shown(can, !!adminInfo?.head), usage: can("view_usage"), accounts: can("view_accounts"), games: can("game_registry"), servers: can("servers"), site: !!(adminInfo?.head || can("site_settings") || can("banner") || can("invite_codes")), feedback: can("feedback"), horizon: !!SQ && can("horizon"), tags: can("name_tags"), admins: !!adminInfo?.head, audit: can("view_audit") });
+  const adminShown = () => ({ ...ADMINX?.shown(can, !!adminInfo?.head), usage: can("view_usage"), accounts: can("view_accounts"), games: can("game_registry"), servers: can("servers"), site: !!(adminInfo?.head || can("site_settings") || can("banner") || can("invite_codes")), feedback: can("feedback"), horizon: can("horizon"), tags: can("name_tags"), admins: !!adminInfo?.head, audit: can("view_audit") });
   const skelStats = (n, cls = "") => h("div.lx-stats" + cls, { "aria-busy": "true", "aria-label": "Loading" }, ...Array.from({ length: n }, () => h("div.lx-skel.lx-skel-stat")));
   const adminSkel = (sec) => sec === "overview" ? [skelStats(4), h("div.lx-agrps", { "aria-hidden": "true" }, ...Array.from({ length: 4 }, () => h("div.lx-skel.lx-skel-agrp")))]
     : sec === "usage" ? [skelStats(3, ".lx-usage-stats"), h("div.lx-skel.lx-skel-card"), h("div.lx-skel.lx-skel-card")]
@@ -4539,18 +4750,6 @@
       if (rows.length) pane.append(group("Game page banners", "A game's own banner shows on that game's page in place of the announcement banner, for news about just that game. Leave one empty (and save) to show the announcement banner there.", ...rows));
     }
     if (adminInfo.head) {
-      const venmo = h("input.ls-input", {
-        value: s.donationsVenmo, maxLength: 31, spellcheck: false, autocomplete: "off",
-        placeholder: "@username", "aria-label": "Venmo username",
-      });
-      const saveVenmo = btn("ls-btn", "Save", () => attempt(err, () => busy(saveVenmo, async () => {
-        await core.api("admin_settings_save", { donationsVenmo: venmo.value });
-        toast(venmo.value.trim() ? "Venmo username saved." : "Donations closed.");
-        core.reboot();
-      })));
-      pane.append(group("Donations", "Set the public Venmo username that receives payments. Leave it blank to close donations.",
-        h("div.lx-inline-form", null, venmo, saveVenmo),
-        h("a.ls-link", { href: "#/admin/tags", text: "Manage the Donor name tag" })));
       const phrase = h("input.ls-input", { type: "password", maxLength: 100, autocomplete: "off", "aria-label": "Sign-up phrase", placeholder: s.phraseSet ? "A phrase is set (hidden). Type a new one to replace it." : "No phrase: sign-up is closed" });
       pane.append(group("Sign-up secret phrase", `${s.phraseSet ? "Sign-up is open to anyone who knows the phrase." : "Sign-up is closed, except with an invite code (below)."} The phrase is stored hashed, so it can't be shown again; letters' case doesn't matter. New accounts never get admin rights.`,
         h("div.lx-state-line" + (s.phraseSet ? ".ok" : ""), null, h("span.lx-state-dot"), s.phraseSet ? "Sign-up is open" : "Sign-up is closed"),
@@ -5005,39 +5204,70 @@
   // leaveGuard: a page with unsaved work (Admin > Horizon) sets it; it is asked
   // before another page opens, and may say no.
   let leaveGuard = null;
-  const SQ = globalThis.LauncherSequel?.({ S, core, h, btn, avatar, cached, loadError, retryLoad, dropCache, emptyState, errorState, skel, personSkel, paneHead, group, dangerZone, countPill, shortDate,
-    profileLink, rise, filled, artFor, field, attempt, busy, serverNow, toast, render: () => render(), quietRender: (changed) => quietRender(changed), setLeaveGuard: (fn) => { leaveGuard = fn; } }) || null;
+  let SQ = null;
+  const initSequel = () => globalThis.LauncherSequel({ S, core, h, btn, avatar, cached, loadError, retryLoad, dropCache, emptyState, errorState, skel, personSkel, paneHead, group, dangerZone, countPill, shortDate,
+    profileLink, rise, filled, artFor, field, attempt, busy, serverNow, toast, render: () => render(), quietRender: (changed) => quietRender(changed), setLeaveGuard: (fn) => { leaveGuard = fn; } });
 
-  function donationsView() {
-    const username = core.boot.me.name;
-    const venmo = core.boot.site.donationsVenmo;
-    const head = paneHead("Donations", "Support MC-Web and get access to Intelligence.");
-    const page = h("section.lx-donations", null, head);
-    if (!venmo) {
-      page.append(group("Venmo", "Donations are currently closed."));
-    } else {
-      page.append(group("Donate with Venmo", null,
-        h("ol.lx-donation-steps", null,
-          h("li", null, "Open Venmo and confirm the recipient is ", h("b", { text: "@" + venmo }), "."),
-          h("li", null, "Include your MC-Web username in the Venmo payment note.",
-            h("div.lx-donation-note", null,
-              h("code", { text: username }),
-              btn("ls-btn.grey.small", "Copy username", async () => {
-                try {
-                  await navigator.clipboard.writeText(username);
-                  toast("Username copied.");
-                } catch { toast("Select your username and copy it.", true); }
-              }))),
-          h("li", null, "Once we confirm the payment, we’ll add the Donor name tag to your account. The tag unlocks Intelligence.")),
-        h("div.lx-form-actions", null, h("a.ls-btn", {
-          href: "https://venmo.com/u/" + encodeURIComponent(venmo),
-          target: "_blank", rel: "noopener noreferrer",
-        }, "Open Venmo", S.icon("external", 16)))));
+  // The templates keep the deployment's versioned URLs and stylesheet order.
+  const assetLoads = new Map();
+  function loadAsset(source, template) {
+    const script = source.tagName === "SCRIPT";
+    const url = source.getAttribute(script ? "src" : "href");
+    if (assetLoads.has(url)) return assetLoads.get(url);
+    const load = new Promise((resolve, reject) => {
+      const node = document.createElement(script ? "script" : "link");
+      if (script) {
+        node.async = false;
+        node.src = url;
+      } else {
+        node.rel = "stylesheet";
+        node.href = url;
+      }
+      node.onload = () => resolve();
+      node.onerror = () => {
+        assetLoads.delete(url);
+        node.remove();
+        reject(new Error("Couldn't load " + url.split("/").pop()));
+      };
+      template.before(node);
+    });
+    assetLoads.set(url, load);
+    return load;
+  }
+  function pageAssets({ page, rest }) {
+    if (page === "admin") return rest[0] === "horizon" ? ["admin", "horizon"] : ["admin"];
+    if (page === "hosting") return [page];
+    if (page === "sequel" || (page === "library" && ["horizon", "minecraft-editions"].includes(rest[0]))) return ["horizon"];
+    return [];
+  }
+  const assetGroups = new Map();
+  function preparePage(r) {
+    for (const name of pageAssets(r)) {
+      if (assetGroups.has(name)) continue;
+      const template = document.getElementById("assets-" + name);
+      const state = { ready: false, error: null };
+      assetGroups.set(name, state);
+      Promise.all([...template.content.children].map((node) => loadAsset(node, template))).then(() => {
+        if (name === "horizon") SQ = initSequel();
+        if (name === "hosting") HOSTING = globalThis.LauncherHosting(featureCtx);
+        if (name === "admin") ADMINX = globalThis.LauncherAdmin({ ...featureCtx, countPill, lookText });
+        state.ready = true;
+      }).catch((error) => { state.error = error.message; }).finally(() => {
+        if (screen === "app" && pageAssets(route()).includes(name)) render();
+      });
     }
-    if (core.boot.intelligence) page.append(group("Donor access", null,
-      h("p.ls-sub", { text: "Your Donor name tag is active." }),
-      h("div.lx-form-actions", null, h("a.ls-btn.grey", { href: "#/intelligence", text: "Open Intelligence" }))));
-    return page;
+  }
+  function waitingPage(r) {
+    preparePage(r);
+    for (const name of pageAssets(r)) {
+      const state = assetGroups.get(name);
+      if (state.error) return errorState("Couldn't open this page", state.error, () => {
+        assetGroups.delete(name);
+        render();
+      });
+      if (!state.ready) return h("section.lx-pane", { role: "status", "aria-busy": "true" }, skelRows(4));
+    }
+    return null;
   }
 
   // ---- render ----
@@ -5052,8 +5282,6 @@
     add("library", "Games", "library");
     add("social", "Social", "chat", core.unreadTotal());
     if (core.boot.streaming?.allowed) add("streaming", "Streaming", "screenShare");
-    if (core.boot.intelligence) add("intelligence", "Intelligence", "chat");
-    add("donations", "Donations", "heart");
     add("tutorial", "Tutorial", "play");
     add("feedback", "Feedback", "megaphone", core.boot.feedbackUnread || 0);
     add("settings", "Settings", "settings");
@@ -5097,24 +5325,20 @@
       // (signed out: the sign-in pages are never in a console look, set early by index.html)
       document.documentElement.classList.remove("lx-cx", "lx-cx-tiles");
       S.streaming?.mount(null);
-      S.intelligence?.mount(null, null);
       app.replaceChildren(screen === "backup" && FT ? FT.backupSignIn(() => { screen = "signin"; render(); }) : screen === "signup" ? signupView() : screen === "recover" ? recoverView() : screen === "suspended" ? suspendedView() : signinView());
       return;
     }
     // "#/sequel" is the short address of The Sequel's page (the Horizon game page links it).
-    if (route().page === "sequel") history.replaceState(null, "", gameById("horizon") && SQ ? SQ.HREF : "#/library");
+    const loadingPage = waitingPage(route());
+    if (!loadingPage && route().page === "sequel") history.replaceState(null, "", gameById("horizon") && SQ ? SQ.HREF : "#/library");
     const r = route();
     let content;
-    if (r.page === "social") content = socialView(r.rest);
+    if (loadingPage) content = loadingPage;
+    else if (r.page === "social") content = socialView(r.rest);
     else if (r.page === "settings") content = settingsView(r.rest);
     else if (r.page === "admin") content = adminView(r.rest);
     else if (r.page === "tutorial") content = tutorialView();
     else if (r.page === "feedback") content = feedbackView(r.rest);
-    else if (r.page === "intelligence") content = core.boot.intelligence
-      ? h("div", { id: "lx-intelligence-slot" })
-      : h("section.lx-donations", null, emptyState("lock", "Intelligence", "The Donor name tag unlocks Intelligence."),
-        h("div.lx-form-actions", null, h("a.ls-btn.grey", { href: "#/donations", text: "View Donations" })));
-    else if (r.page === "donations") content = donationsView();
     else if (r.page === "streaming") content = core.boot.streaming?.allowed ? h("div", { id: "lx-stream-slot" })
       : emptyState("lock", "Streaming unavailable", "Refresh the launcher and sign in again.");
     else if (r.page === "profile") {
@@ -5196,7 +5420,6 @@
       if (pendingY && performance.now() < pendingY.until && scrollY < pendingY.y) scrollTo(0, pendingY.y);
     }
     // (streaming.js can be missing when an old copy of stream-input.js was cached: see streamingStale)
-    S.intelligence?.mount(document.getElementById("lx-intelligence-slot"), core.boot.intelligence ? core.boot.me.id : null);
     const slot = document.getElementById("lx-stream-slot");
     if (S.streaming) S.streaming.mount(slot);
     else if (slot && !slot.firstChild) slot.append(emptyState("refresh", "Streaming needs a refresh", "Part of the page is out of date. Reload to fix it."),
@@ -5214,6 +5437,7 @@
     if (hadHubAction && document.activeElement === document.body) app.querySelector(".cxg")?.cxStart?.()?.focus({ preventScroll: true });
     if (TOUR) TOUR.soon(); else if (core.boot?.me && (!tourSeen() || !pollDone())) withTour((t) => t.soon());
     if (SECRET) SECRET.paint(app, r); else if (core.boot?.vx && !core.boot.vx.paused) withSecret((x) => x.paint(app, r));
+    watchCovers();
     watchHead();
     settleSoon();
     liven();
@@ -5318,17 +5542,16 @@
   // (each copy of the logo has its own gradient ids, so those don't count as a change)
   const looksSame = (a, b) => a.isEqualNode(b) || (!!a.querySelector(".ls-logo-mark") && a.outerHTML.replace(/ls-logo-\d+/g, "") === b.outerHTML.replace(/ls-logo-\d+/g, ""));
   function patchInto(a, b) {
-    if (a.id === "lx-intelligence-slot" && b.id === a.id) return;
     // The fixed hub artwork keeps its decoded image and fade state across tab and stats updates.
     if (a.matches(".cxg-cover") && b.matches(".cxg-cover") && a.dataset.art === b.dataset.art) return;
-    if (looksSame(a, b)) return;
-    if (a.tagName === b.tagName && a.matches(FRAMES) && b.matches(FRAMES) && a.childNodes.length === b.childNodes.length && a.children.length === b.children.length) {
+    if (a.tagName === b.tagName && a.matches(FRAMES) && b.matches(FRAMES) && a.childNodes.length === a.children.length && b.childNodes.length === b.children.length && a.children.length === b.children.length) {
       for (const n of b.getAttributeNames()) if (a.getAttribute(n) !== b.getAttribute(n)) a.setAttribute(n, b.getAttribute(n));
       for (const n of a.getAttributeNames()) if (!b.hasAttribute(n)) a.removeAttribute(n);
       const kids = [...b.children];
       [...a.children].forEach((k, i) => patchInto(k, kids[i]));
       return;
     }
+    if (looksSame(a, b)) return;
     if (CON?.replaceScene?.(a, b)) return;
     a.replaceWith(b);
   }
@@ -5397,6 +5620,7 @@
   const calm = matchMedia("(prefers-reduced-motion: reduce)");
   function routeTo() {
     const { page, rest } = route();
+    preparePage({ page, rest });
     const nextHub = page === "library" && rest[0] && rest[0] !== "all" && rest[1] !== "sequel";
     // The fixed game art is already faded into the page. Avoid taking a second full-screen snapshot.
     if (consoleOn() && (nextHub || app.querySelector(".cxg"))) return render();
@@ -5485,7 +5709,10 @@
     const siteLoad = signedIn ? null : loadSite();
     // (boot goes out first, then the page's own data: boot is what the page waits for)
     const booting = core.start({ signedOut: !signedIn });
-    if (signedIn) prefetch();
+    if (signedIn) {
+      preparePage(route());
+      prefetch();
+    }
     const ok = await booting;
     startStage = "booted";
     rememberSignedIn(ok);
@@ -5616,8 +5843,7 @@
     softRender: () => { if (screen === "app" && !OWN_PAGES.has(route().page) && route().page !== "social") render(); },
   };
   FT = globalThis.LauncherFeatures?.(featureCtx) || null;
-  HOSTING = globalThis.LauncherHosting?.(featureCtx) || null;
-  ADMINX = globalThis.LauncherAdmin?.({ ...featureCtx, countPill, lookText }) || null;
+
 
   (async () => {
     core.applyTheme();
@@ -5646,8 +5872,14 @@
     const tick = () => {
       if (!again.isConnected) return stop();
       if (trying) return;
-      count.textContent = navigator.onLine === false ? "No internet connection. Waiting for it to come back…" : `Trying again in ${left} s…`;
-      if (left-- <= 0) attempt();
+      if (navigator.onLine === false) {
+        count.textContent = "No internet connection. Waiting for it to come back…";
+        return;
+      }
+      if (document.hidden) return;
+      if (left <= 0) return attempt();
+      count.textContent = `Trying again in ${left} s…`;
+      left--;
     };
     async function attempt() {
       if (trying || !again.isConnected) return;
@@ -5666,7 +5898,7 @@
         tick();
       }
     }
-    const soon = () => { if (document.visibilityState === "visible") attempt(); };
+    const soon = () => { if (!document.hidden && navigator.onLine !== false) attempt(); };
     function stop() { clearInterval(timer); removeEventListener("online", soon); document.removeEventListener("visibilitychange", soon); }
     addEventListener("online", soon);
     document.addEventListener("visibilitychange", soon);

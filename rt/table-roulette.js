@@ -19,14 +19,22 @@ export class RouletteRoom {
     this.outcomes = null;      // per player after a spin: { name, net }
   }
 
-  async load(saved) { if (saved) Object.assign(this, saved); }
+  async load(saved) {
+    if (!saved) return;
+    Object.assign(this, saved);
+    if (this.cfg.unlimited) for (const p of Object.values(this.players)) {
+      for (const key of Object.keys(p.bets)) p.bets[key] = BigInt(p.bets[key]);
+      for (const pair of [...p.order, ...p.last]) pair[1] = BigInt(pair[1]);
+    }
+  }
   async persist() {
     await this.host.save({ phase: this.phase, deadline: this.deadline, round: this.round, result: this.result, players: this.players, history: this.history, outcomes: this.outcomes });
   }
   info() { return { seated: Object.values(this.players).filter((p) => Object.keys(p.bets).length).length, seats: 0 }; }
   nextWake() { return this.deadline; }
 
-  total(p) { return Object.values(p.bets).reduce((n, x) => n + x, 0); }
+  get zero() { return this.cfg.unlimited ? 0n : 0; }
+  total(p) { return Object.values(p.bets).reduce((n, x) => n + x, this.zero); }
 
   view(uid) {
     const p = this.players[uid];
@@ -77,11 +85,13 @@ export class RouletteRoom {
     if (this.phase !== "betting" || (this.deadline && Date.now() >= this.deadline)) return err("Betting is closed. Wait for the next round.");
     const { min, max, step, totalMax } = this.cfg;
     if (m.t === "bet") {
-      const stake = Math.floor(Number(m.stake));
+      const big = this.cfg.unlimited;
+      if (big && (!/^\d+$/.test(String(m.stake)) || typeof m.stake === "number" && !Number.isSafeInteger(m.stake))) return err("Enter a whole number of chips.");
+      const stake = big ? BigInt(m.stake) : Math.floor(Number(m.stake));
       if (!BETS.has(m.key)) return err("That isn't a bet on this table.");
-      if (!Number.isSafeInteger(stake) || stake < min || stake % step !== 0) return err(`The smallest chip here is ${min.toLocaleString()}.`);
-      const now = (p.bets[m.key] || 0) + stake;
-      if (!Number.isSafeInteger(this.total(p) + stake)) return err("That amount exceeds the supported chip range.");
+      if (stake < min || (!big && (!Number.isSafeInteger(stake) || stake % step !== 0))) return err(`The smallest chip here is ${min.toLocaleString()}.`);
+      const now = (p.bets[m.key] || this.zero) + stake;
+      if (!big && !Number.isSafeInteger(this.total(p) + stake)) return err("That amount exceeds the supported chip range.");
       if (max != null && now > max) return err(`The most on one spot is ${max.toLocaleString()}.`);
       if (totalMax != null && this.total(p) + stake > totalMax) return err(`The most you can bet in one round is ${totalMax.toLocaleString()}.`);
       if (!(await this.host.debit(uid, stake, "bet"))) return err("You don't have enough chips.");
@@ -99,15 +109,15 @@ export class RouletteRoom {
       await this.host.credit(uid, t, "bets cleared");
     } else if (m.t === "rebet" || m.t === "double") {
       // All or nothing: either the whole set of bets goes down or none of it does.
-      const source = m.t === "rebet" ? Object.fromEntries(p.last.reduce((a, [k, s]) => a.set(k, (a.get(k) || 0) + s), new Map())) : { ...p.bets };
+      const source = m.t === "rebet" ? Object.fromEntries(p.last.reduce((a, [k, s]) => a.set(k, (a.get(k) || this.zero) + s), new Map())) : { ...p.bets };
       if (!Object.keys(source).length) return err(m.t === "rebet" ? "You have no earlier bets to repeat." : "Place a bet first.");
-      const add = m.t === "rebet" ? source : source;
-      const cost = Object.values(add).reduce((n, x) => n + x, 0);
-      if (!Number.isSafeInteger(this.total(p) + cost)) return err("That amount exceeds the supported chip range.");
+      const add = source;
+      const cost = Object.values(add).reduce((n, x) => n + x, this.zero);
+      if (!this.cfg.unlimited && !Number.isSafeInteger(this.total(p) + cost)) return err("That amount exceeds the supported chip range.");
       if (totalMax != null && this.total(p) + cost > totalMax) return err(`The most you can bet in one round is ${totalMax.toLocaleString()}.`);
       for (const [k, s] of Object.entries(add)) if (max != null && (p.bets[k] || 0) + s > max) return err(`The most on one spot is ${max.toLocaleString()}.`);
       if (!(await this.host.debit(uid, cost, "bet"))) return err("You don't have enough chips.");
-      for (const [k, s] of Object.entries(add)) { p.bets[k] = (p.bets[k] || 0) + s; p.order.push([k, s]); }
+      for (const [k, s] of Object.entries(add)) { p.bets[k] = (p.bets[k] || this.zero) + s; p.order.push([k, s]); }
     }
     this.push();
     await this.persist();

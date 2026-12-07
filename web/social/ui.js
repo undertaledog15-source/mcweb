@@ -498,7 +498,18 @@
 
   const currentServer = () => (ui.view.kind === "server" ? servers.get(ui.view.server) : null);
   const channelOf = (id) => currentServer()?.channels.find((ch) => ch.id === id) || null;
-  const memberOf = (srv, name) => srv?.members.find((m) => m.name === name) || null;
+  // Presence and server refreshes replace the members array. Index each
+  // snapshot once for message names, role colors, mentions and member cards.
+  const memberIndexes = new WeakMap();
+  function memberOf(srv, name) {
+    if (!srv?.members) return null;
+    let members = memberIndexes.get(srv.members);
+    if (!members) {
+      members = new Map(srv.members.map((member) => [member.name, member]));
+      memberIndexes.set(srv.members, members);
+    }
+    return members.get(name) || null;
+  }
   // @mentions: the longest known username after each "@" (names can have spaces
   // and any characters: admin renames). A copy of server/util.js findMentions.
   const findMentions = (text, names, simple = false) => {
@@ -658,13 +669,26 @@
       const body = older ? { ...target(c), before: st.msgs[0]?.id || 0 } : { ...target(c), after: st.lastId, ...(st.since ? { since: st.since } : {}) };
       const out = await core.api("messages", body);
       if (chatKey(ui.view.chat) !== key) return;
-      const byId = new Map(st.msgs.map((m) => [m.id, m]));
-      for (const m of out.messages) {
-        if (m.deleted) byId.delete(m.id); else byId.set(m.id, m);
-        st.lastId = Math.max(st.lastId, m.id);
+      if (out.messages.length) {
+        let last = st.msgs.at(-1)?.id ?? 0;
+        const appendOnly = out.messages.every((message) => {
+          if (message.deleted || message.id <= last) return false;
+          last = message.id;
+          return true;
+        });
+        if (appendOnly) {
+          st.msgs.push(...out.messages);
+          st.lastId = Math.max(st.lastId, last);
+        } else {
+          const byId = new Map(st.msgs.map((m) => [m.id, m]));
+          for (const m of out.messages) {
+            if (m.deleted) byId.delete(m.id); else byId.set(m.id, m);
+            st.lastId = Math.max(st.lastId, m.id);
+          }
+          st.msgs = [...byId.values()].sort((a, b) => a.id - b.id);
+        }
       }
-      st.msgs = [...byId.values()].sort((a, b) => a.id - b.id);
-      settlePending(st);
+      if (st.pending.length) settlePending(st);
       if (older) st.more = out.more;
       else if (!st.loaded) st.more = out.more;
       if (!older) st.since = out.now;
@@ -989,7 +1013,7 @@
       // marks a channel / group chat read on the server (otherwise it comes back unread later).
       if (!own && ev.message && st?.loaded && ev.prev != null && Math.max(st.lastId, st.shownId || 0) >= ev.prev && !st.msgs.some((m) => m.id === ev.id)) {
         st.msgs.push({ ...ev.message, mine: ev.message.from === meName() });
-        st.msgs.sort((a, b) => a.id - b.id);
+        if (st.msgs.at(-2)?.id > ev.message.id) st.msgs.sort((a, b) => a.id - b.id);
         st.shownId = Math.max(st.shownId || 0, ev.id);
         settlePending(st);
         clearUnread(ui.view.chat);
@@ -1010,7 +1034,7 @@
         });
       }
     }
-    typing.get(key)?.delete(ev.from);
+    if (typing.get(key)?.delete(ev.from) && key === chatKey(ui.view.chat)) paintTyping();
   });
   core.on("ev:mention", (ev) => {
     const key = "c:" + ev.channel;
@@ -1024,6 +1048,7 @@
     const key = evKey(ev);
     if (!typing.has(key)) typing.set(key, new Map());
     typing.get(key).set(ev.from, Date.now() + 8000);
+    if (!typingTimer) typingTimer = setTimeout(expireTyping, 8000);
     paintTyping();
   });
   core.on("ev:server", (ev) => { if (servers.has(ev.server) || ev.server === ui.view.server) refreshServerSoon(ev.server); core.syncSoon(500); });
@@ -1060,8 +1085,23 @@
     if (chatKey(c) === chatKey(ui.view.chat)) lookForCall(c);
   });
   core.on("ev:kick", (ev) => core.game?.onKick?.(ev.from));
-  core.on("signedout", () => { chats.clear(); servers.clear(); ui.view = { kind: "home", server: null, chat: null, home: "friends" }; render(); });
-  setInterval(paintTyping, 1000);
+  core.on("signedout", () => { chats.clear(); servers.clear(); typing.clear(); clearTimeout(typingTimer); typingTimer = null; ui.view = { kind: "home", server: null, chat: null, home: "friends" }; render(); });
+  // Expire typing notices only while any are active, including chats we left.
+  let typingTimer;
+  function expireTyping() {
+    typingTimer = null;
+    const now = Date.now();
+    let next = Infinity;
+    for (const [key, names] of typing) {
+      for (const [name, until] of names) {
+        if (until <= now) names.delete(name);
+        else next = Math.min(next, until);
+      }
+      if (!names.size) typing.delete(key);
+    }
+    if (next !== Infinity) typingTimer = setTimeout(expireTyping, next - now);
+    paintTyping();
+  }
   document.addEventListener("visibilitychange", () => { if (!document.hidden && ui.view.chat) loadChat(); });
 
   // ---- rendering ----
@@ -1473,6 +1513,7 @@
     // Group chats and one-to-one chats together, the latest message first (like
     // Discord). Messages that arrived since the last sync count too.
     const rows = [];
+    const friendsByName = new Map(d.friends.map((friend) => [friend.name, friend]));
     const at = (key, serverAt) => Math.max(serverAt || 0, recentAt.get(key) || 0);
     for (const p of d.parties) rows.push({ kind: "party", p, sort: at("p:" + p.id, p.lastAt) });
     const seen = new Set();
@@ -1480,7 +1521,7 @@
     for (const f of d.friends) if (d.unread[f.name] && !seen.has(f.name)) { seen.add(f.name); rows.push({ kind: "dm", u: f, sort: Infinity }); }
     // A chat opened before its first message is listed too, at the top.
     const open = ui.view.kind === "home" ? ui.view.chat?.dm : null;
-    if (open && !seen.has(open)) { seen.add(open); rows.push({ kind: "dm", u: d.friends.find((f) => f.name === open) || { name: open, status: "offline" }, sort: Infinity }); }
+    if (open && !seen.has(open)) { seen.add(open); rows.push({ kind: "dm", u: friendsByName.get(open) || { name: open, status: "offline" }, sort: Infinity }); }
     rows.sort((a, b) => b.sort - a.sort);
     // Every friend is listed (like Discord): ones never messaged come after the
     // conversations, by name.
@@ -1505,7 +1546,7 @@
         list.append(hovered(h("div.ls-side-row.ls-dm" + (on ? ".on" : "") + (n ? ".unread" : ""), { ...rowKeys("u" + u.name), onclick: () => ui.openDm(u.name) },
           avatar(u, 32, u.status), h("div.ls-grow.ls-ell", null, h("div.ls-ell", null, S.shownEl(u.name), ...S.nametags(u.name, { max: 6 })),
             presenceLine(u, { quiet: true })),
-          n ? pill(n, ".inline") : null), d.friends.find((f) => f.name === u.name) || u));
+          n ? pill(n, ".inline") : null), friendsByName.get(u.name) || u));
       }
     }
     return [head, list];
@@ -3369,7 +3410,11 @@
     const mm = Math.floor(s / 60) % 60;
     return (s >= 3600 ? Math.floor(s / 3600) + ":" + String(mm).padStart(2, "0") : mm) + ":" + String(s % 60).padStart(2, "0");
   }
-  setInterval(() => { if (voice.room) for (const el of document.querySelectorAll("[data-vtimer]")) el.textContent = callTime(); }, 1000);
+  setInterval(() => {
+    if (!voice.room || document.hidden) return;
+    const time = callTime();
+    for (const el of document.querySelectorAll("[data-vtimer]")) if (el.textContent !== time) el.textContent = time;
+  }, 1000);
 
   function videoEl(key, stream, mirror) {
     let el = videoEls.get(key);
